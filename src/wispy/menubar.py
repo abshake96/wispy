@@ -37,21 +37,59 @@ class WispyMenuBar(rumps.App):
     # --- Menu -------------------------------------------------------------
 
     def _build_menu(self) -> None:
-        menu = [self._status_item, None]
-        for item in config.ITEMS.values():
-            menu.append(rumps.MenuItem(f"Edit {item.menu_label}…",
+        # Status line at the top
+        status_item = rumps.MenuItem("Initializing…")
+        self._status_item = status_item
+        
+        menu = [status_item, None]
+        
+        # Models section
+        header = rumps.MenuItem("Models")
+        header._menuitem.setEnabled_(False)
+        menu.append(header)
+        for key in ["transcribe_model", "cleanup_model"]:
+            item = config.ITEMS[key]
+            menu.append(rumps.MenuItem(f"  Edit {item.menu_label}…",
                                        callback=self._make_edit(item)))
             if item.default:
-                menu.append(rumps.MenuItem("Reset to Default",
-                                             callback=self._make_reset(item)))
-        menu += [
-            None,
-            rumps.MenuItem("Capture App Context", callback=self._on_toggle_context),
-            rumps.MenuItem("Show config files…", callback=self._on_reveal),
-            rumps.MenuItem("Open oMLX…", callback=self._on_open_omlx),
-        ]
+                menu.append(rumps.MenuItem("    Reset",
+                                          callback=self._make_reset(item)))
+        
+        menu.append(None)  # separator
+        
+        # Text processing section
+        header = rumps.MenuItem("Text Processing")
+        header._menuitem.setEnabled_(False)
+        menu.append(header)
+        for key in ["cleanup_prompt", "vocabulary", "personal_info"]:
+            item = config.ITEMS[key]
+            menu.append(rumps.MenuItem(f"  Edit {item.menu_label}…",
+                                       callback=self._make_edit(item)))
+            if item.default:
+                menu.append(rumps.MenuItem("    Reset",
+                                          callback=self._make_reset(item)))
+        
+        menu.append(None)  # separator
+        
+        # Advanced section
+        header = rumps.MenuItem("Advanced")
+        header._menuitem.setEnabled_(False)
+        menu.append(header)
+        menu.append(rumps.MenuItem("  Capture App Context", callback=self._on_toggle_context))
+        menu.append(rumps.MenuItem("  Edit API Key…", callback=self._make_edit(config.ITEMS["api_key"])))
+        
+        menu.append(None)  # separator
+        
+        # Utility section
+        menu.append(rumps.MenuItem("Show Config Files…", callback=self._on_reveal))
+        menu.append(rumps.MenuItem("Open oMLX…", callback=self._on_open_omlx))
+        
         self.menu = menu
-        self.menu["Capture App Context"].state = 1 if config.context_enabled() else 0
+        # Find the context toggle item (it's indented under Advanced)
+        for item in menu:
+            if isinstance(item, rumps.MenuItem) and "Capture App Context" in item.title:
+                item.state = 1 if config.context_enabled() else 0
+                break
 
     def _on_toggle_context(self, sender) -> None:
         """Toggle AX context capture; reflect the new state as a checkmark."""
