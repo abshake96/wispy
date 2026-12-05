@@ -43,13 +43,41 @@ class WispyMenuBar(rumps.App):
         
         # Models submenu
         models_menu = rumps.MenuItem("Models")
-        for key in ["transcribe_model", "cleanup_model"]:
-            item = config.ITEMS[key]
-            models_menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
-                                          callback=self._make_edit(item)))
-            if item.default:
-                models_menu.add(rumps.MenuItem("Reset to Default",
-                                              callback=self._make_reset(item)))
+        
+        # Fetch available models from oMLX
+        available_models = config.get_omlx_models()
+        
+        # Transcribe model selector
+        transcribe_label = rumps.MenuItem("Transcribe Model")
+        transcribe_label._menuitem.setEnabled_(False)  # Make it a header
+        models_menu.add(transcribe_label)
+        
+        current_transcribe = config.get("transcribe_model")
+        if available_models:
+            for model in available_models:
+                item = rumps.MenuItem(model, callback=self._make_model_selector("transcribe_model", model))
+                item.state = 1 if model == current_transcribe else 0
+                models_menu.add(item)
+        else:
+            # Fallback to text editor if can't fetch models
+            models_menu.add(rumps.MenuItem("Edit Transcribe Model…",
+                                          callback=self._make_edit(config.ITEMS["transcribe_model"])))
+        
+        # Cleanup model selector
+        cleanup_label = rumps.MenuItem("Cleanup Model")
+        cleanup_label._menuitem.setEnabled_(False)  # Make it a header
+        models_menu.add(cleanup_label)
+        
+        current_cleanup = config.get("cleanup_model")
+        if available_models:
+            for model in available_models:
+                item = rumps.MenuItem(model, callback=self._make_model_selector("cleanup_model", model))
+                item.state = 1 if model == current_cleanup else 0
+                models_menu.add(item)
+        else:
+            # Fallback to text editor if can't fetch models
+            models_menu.add(rumps.MenuItem("Edit Cleanup Model…",
+                                          callback=self._make_edit(config.ITEMS["cleanup_model"])))
         
         # Text Processing submenu
         text_menu = rumps.MenuItem("Text Processing")
@@ -114,6 +142,11 @@ class WispyMenuBar(rumps.App):
             if rumps.alert(title=f"{label} {item.menu_label}?",
                            message="This deletes your saved override file."):
                 config.reset(item.key)
+        return callback
+    
+    def _make_model_selector(self, config_key: str, model_name: str):
+        def callback(_sender) -> None:
+            config.set(config_key, model_name)
         return callback
 
     def _on_reveal(self, _sender) -> None:

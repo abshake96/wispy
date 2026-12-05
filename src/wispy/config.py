@@ -181,6 +181,27 @@ def get_api_key() -> str:
     return ""
 
 
+def get_omlx_models() -> list[str]:
+    """Fetch available models from the oMLX server. Returns empty list on error."""
+    import urllib.request
+    import json
+    
+    api_key = get_api_key()
+    if not api_key:
+        return []
+    
+    try:
+        req = urllib.request.Request(
+            "http://localhost:8000/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"}
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+            return [m["id"] for m in data.get("data", [])]
+    except Exception:
+        return []
+
+
 # --- Context injection -----------------------------------------------------
 
 
