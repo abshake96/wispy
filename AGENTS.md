@@ -1,0 +1,109 @@
+# AGENTS.md
+
+## Project Overview
+
+**wispy** is a tiny macOS dictation tool (Wispr Flow alternative): hold Right Option → speak → release → cleaned text is transcribed and pasted at the cursor.
+
+- **Transcription**: Gemma 4 E2B QAT (multimodal audio input) served by a local [oMLX](https://omlx.ai) server over its OpenAI-compatible API (`/v1/chat/completions` with `input_audio` content parts).
+- **Cleanup**: a second text pass (same or different model) that fixes punctuation, strips fillers, and resolves self-corrections.
+- **Two entry points**: `wispy` (CLI, for scripting/testing) and `wispy-app` (rumps menu-bar app, the primary UX). Both share the same pipeline and config.
+
+### Architecture
+
+```
+src/wispy/
+├── main.py          # wispy-app entry: pynput PTT hotkey, worker thread, paste-at-cursor
+├── cli.py           # wispy CLI entry: record / transcribe subcommands
+├── pipeline.py      # OmlxClient + build_transcribe_prompt + transcribe_and_cleanup (two passes)
+├── recorder.py      # Recorder class: sounddevice mic capture (shared by CLI and app)
+├── menubar.py       # rumps menu-bar UI, oMLX setup section, status icon state machine
+├── omlx_manager.py  # oMLX server detection/startup, model download via admin API
+├── config.py        # Item registry: plain-text config files + defaults + oMLX model lists
+├── context.py       # macOS Accessibility capture (focused app/field) → prompt block
+├── recorder.py, paths.py, ...
+tools/
+└── ax_probe.py      # CLI to dump AX attributes of the focused element (context debugging)
+evals/
+└── run_evals.py     # cleanup-prompt evaluation suite (14 cases)
+```
+
+### Key runtime dependencies
+
+- **oMLX server** on `http://localhost:8000` (NOT bundled; NOT on PyPI — installed via .app or git). oMLX is only needed as a running HTTP server; wispy never imports it.
+- Python 3.12, uv for env/dependency management.
+
+## Setup Commands
+
+```bash
+uv sync                          # install deps into .venv
+uv run wispy --help              # CLI works
+uv run wispy-app                 # menu-bar app (needs mic + Accessibility permissions)
+```
+
+Requires a running oMLX server with an audio-capable Gemma 4 model (e.g. `gemma-4-E2B-it-qat-4bit`). The app auto-detects and can start/download (see `omlx_manager.py`). API key resolution order: `$OMLX_API_KEY` → `~/Library/Application Support/Wispy/config/omlx_api_key.txt` → `~/.omlx/settings.json`.
+
+## Development Workflow
+
+```bash
+uv run wispy transcribe FILE.wav [--resample]   # transcribe an audio file (fast iteration)
+uv run wispy record                              # mic recording (Enter/silence to stop)
+uv run wispy-app                                 # menubar app; logs go to stderr in dev
+uv run python tools/ax_probe.py [--watch SECS]   # inspect what AX exposes in any app
+```
+
+Test audio files used during development: `/tmp/ctx.wav` (keyword biasing), `/tmp/verbatim.wav` (self-correction), `/tmp/wisprtest.wav`. Generate more with `say -o /tmp/t.aiff "..."` + `ffmpeg -ar 16000 -ac 1`.
+
+## Testing Instructions
+
+```bash
+uv run python -m evals.run_evals    # cleanup-prompt eval suite (must be 14/14)
+```
+
+**Critical rules for evals:**
+
+- Eval cases must be **novel patterns, never copies of the few-shot examples inside the cleanup prompt** — testing with the prompt's own examples only proves copying. When adding cases, invent new domains/structures.
+- Run the evals after ANY change to the cleanup prompt (`DEFAULT_CLEANUP_PROMPT` in `config.py`) or the cleanup model.
+- If a config file exists on disk with old content, it overrides code defaults: `uv run python -c "from wispy import config; config.reset('cleanup_prompt')"` after changing defaults.
+- Match tolerance: results are checked with `expected.lower() in result.lower()`; minor punctuation differences are acceptable.
+
+Smoke checks before committing:
+
+```bash
+uv run python -c "from wispy import main, cli, menubar, config, pipeline, context, omlx_manager; print('ok')"
+uv run wispy --no-clipboard transcribe /tmp/ctx.wav    # end-to-end
+```
+
+## Code Style
+
+- Python 3.12, `from __future__ import annotations`, type hints throughout.
+- src layout: `src/wispy/`, built with `uv_build` backend.
+- Config is **plain-text files** under `~/Library/Application Support/Wispy/config/`, one file per setting, read fresh on every use. Absent/empty file ⇒ default. Never add a database or binary config.
+- Editable settings live in the `Item` registry in `config.py` (`ITEMS` dict) — menu entries and get/set/reset are generated from it. Add new settings there, don't hand-roll accessors.
+
+## Hard-Won Constraints (do not regress)
+
+These cost significant debugging time; each is a known macOS/rumps pitfall:
+
+1. **`rumps.alert()` and `rumps.Window` hang menu-bar (LSUIElement) apps.** Dialogs never appear and the app freezes. Use status-line updates (`set_status`) instead. Never add confirmation dialogs.
+2. **`rumps.notification()` needs a bundled .app** (CFBundleIdentifier in Info.plist). Fails in dev. Prefer status updates.
+3. **Rebuilding the menu inside a menu callback hangs the UI.** `_rebuild_menu()` is only safe from the "Reload Configs" / background threads, never directly from a menu item's callback.
+4. **Menu rebuilds must `self.menu.clear()` first** or items duplicate.
+5. **Status icon updates go through `_pending` + the 0.2s `_tick` timer** (thread-safety with rumps). The last `set_status` call wins — don't set a status after `_rebuild_menu()` (it resets to idle).
+6. **oMLX requires auth even on `/v1/models`** — treat HTTP 401 as "server is running" (`omlx_manager._ping_server`).
+7. **Gemma 4 audio input caps at ~30s** clips (25 tokens/sec). `MAX_SECONDS = 30` in main.py.
+8. **Context injection is split**: transcription pass gets the *light* block (no nearby field text — it's noise and measurably degraded output), cleanup pass gets the full block. Don't unify them.
+9. **Terminal AX values are screen buffers, not documents** — cursor range is fake `(0,0)`; terminals get the whole cleaned screen instead of cursor slicing.
+10. **App-level semantic hints beat AX roles**: Electron apps report generic `AXWebArea`; `_APP_FIELD_HINTS` in `context.py` maps bundle IDs to semantic descriptions. VS Code exposes no editor text via AX at all — window title (filename) is the signal.
+
+## oMLX Integration
+
+- Model lists are fetched live from oMLX's admin API (`/admin/api/models`) with sizes; filtered by capability (`model_type` + name patterns: only `audio_stt` and Gemma 4 `vlm` models take audio; DFlash2 models excluded — they're draft models, not standalone).
+- Model selection: radio items in Models → Transcribe/Cleanup Model submenus; writing to config files via `config.set()`.
+- oMLX is not a Python dependency of wispy. Install paths: .app from omlx.ai (recommended), or pip from git into an isolated venv (see `omlx_manager.install_via_pip`). Never add `omlx` to pyproject dependencies.
+
+## Gotchas
+
+- `config.is_custom()` compares content against the default — pre-created default files don't count as customized (so Reset items stay hidden until real edits).
+- After externally editing a config file, click **Reload Configs** in the menu to refresh menu state (reset buttons appear/hide).
+- Git identity: commits are made with the machine's default git config; no special requirements.
+- `.python-version` pins 3.12; system Python is 3.9 — always use `uv run`.
