@@ -8,7 +8,7 @@ import urllib.error
 
 import pytest
 
-from wispy import omlx_manager
+from wispy import omlx_api, omlx_manager
 
 
 class FakeHTTPError(urllib.error.HTTPError):
@@ -20,8 +20,8 @@ class FakeHTTPError(urllib.error.HTTPError):
 def manager(monkeypatch, config_dir):
     m = omlx_manager.OmlxManager()
     monkeypatch.delenv("OMLX_API_KEY", raising=False)
-    # Neutralize the real ~/.omlx/settings.json lookup
-    monkeypatch.setattr(m, "_resolve_api_key", lambda: "fake-key")
+    # Neutralize the real API-key lookup (env/config/settings.json)
+    monkeypatch.setattr(omlx_api, "api_key", lambda: "fake-key")
     return m
 
 

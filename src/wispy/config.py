@@ -181,28 +181,9 @@ def get_api_key() -> str:
 
 
 def get_omlx_models_admin() -> list[dict]:
-    """Fetch detailed model info from oMLX admin API.
-    
-    Returns list of model dicts with: id, estimated_size_formatted, model_type,
-    dflash_compatible, engine_type, model_context_length, etc.
-    """
-    import urllib.request
-    import json
-    
-    api_key = get_api_key()
-    if not api_key:
-        return []
-    
-    try:
-        req = urllib.request.Request(
-            "http://localhost:8000/admin/api/models",
-            headers={"Authorization": f"Bearer {api_key}"}
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode())
-            return data.get("models", [])
-    except Exception:
-        return []
+    """Fetch detailed model info from the oMLX admin API (see omlx_api)."""
+    from . import omlx_api
+    return omlx_api.admin_models()
 
 
 def get_audio_capable_models() -> list[dict]:

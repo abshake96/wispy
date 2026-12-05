@@ -13,18 +13,18 @@ import os
 import tempfile
 import time
 import wave
-from pathlib import Path
 
 import httpx
 import numpy as np
 
-SAMPLE_RATE = 16_000
+from . import omlx_api
 
-DEFAULT_BASE_URL = "http://localhost:8000/v1"
+SAMPLE_RATE = 16_000
 
 
 def base_url() -> str:
-    return os.environ.get("OMLX_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
+    """OpenAI-compatible API base (oMLX origin + /v1)."""
+    return omlx_api.base_url() + "/v1"
 
 
 def encode_wav(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> str:
@@ -36,7 +36,8 @@ def encode_wav(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> str:
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm.tobytes())
-    data = base64.b64encode(Path(buf.name).read_bytes()).decode()
+    with open(buf.name, "rb") as fh:
+        data = base64.b64encode(fh.read()).decode()
     os.unlink(buf.name)
     return data
 

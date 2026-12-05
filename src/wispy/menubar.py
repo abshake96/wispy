@@ -14,7 +14,7 @@ import threading
 
 import rumps
 
-from . import config, omlx_manager
+from . import config, omlx_api, omlx_manager
 
 # Status icon states: (emoji title, status line). Emoji in the status-item
 # title avoid all NSImage/SF-Symbol plumbing; 🔴 is an unambiguous "live" cue.
@@ -275,7 +275,7 @@ class WispyMenuBar(rumps.App):
         # Note: _rebuild_menu() already sets status to IDLE
 
     def _on_open_omlx(self, _sender) -> None:
-        subprocess.run(["open", "http://localhost:8000"], check=False)
+        subprocess.run(["open", omlx_api.base_url()], check=False)
 
     def _rebuild_menu(self) -> None:
         """Rebuild the menu to reflect current config state (e.g., show/hide reset buttons)."""

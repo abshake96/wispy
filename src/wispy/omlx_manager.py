@@ -12,20 +12,18 @@ Strategy:
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, paths
+from . import config, omlx_api, paths
 
 DEFAULT_MODEL_REPO = "mlx-community/gemma-4-E2B-it-qat-4bit"
-DEFAULT_MODEL_ID = "gemma-4-E2B-it-qat-4bit"
+# The default model wispy provisions = the default transcribe model.
+DEFAULT_MODEL_ID = config.DEFAULT_TRANSCRIBE_MODEL
 SERVER_TIMEOUT = 30  # seconds to wait for server startup
 POLL_INTERVAL = 2  # seconds between health checks
 
@@ -48,8 +46,6 @@ class OmlxManager:
     """Manages oMLX server lifecycle and model provisioning."""
 
     def __init__(self):
-        self._base_url = os.environ.get("OMLX_BASE_URL", "http://localhost:8000")
-        self._api_key = ""
         self._status = OmlxStatus()
 
     @property
@@ -63,21 +59,22 @@ class OmlxManager:
     def detect(self) -> OmlxStatus:
         """Full detection: server, CLI, API key, model."""
         self._status = OmlxStatus()
-        self._status.base_url = self._base_url
+        self._status.base_url = omlx_api.base_url()
 
         # 1. Check if server is running
         self._status.server_running = self._ping_server()
 
         # 2. Find CLI
-        self._status.cli_available = self._find_cli() is not None
-        if self._status.cli_available:
-            self._status.cli_path = self._find_cli() or ""
+        cli = self._find_cli()
+        self._status.cli_available = cli is not None
+        if cli:
+            self._status.cli_path = cli
 
         # 3. Get API key
-        self._status.api_key = self._resolve_api_key()
+        self._status.api_key = omlx_api.api_key()
 
         # 4. Check model (only if server is running)
-        if self._status.server_running and self._status.api_key:
+        if self._status.server_running:
             self._status.model_ready = self._check_model_available()
 
         # 5. Compose status message
@@ -86,23 +83,8 @@ class OmlxManager:
         return self._status
 
     def _ping_server(self) -> bool:
-        """Check if oMLX server responds on the configured URL."""
-        try:
-            url = f"{self._base_url}/v1/models"
-            req = urllib.request.Request(url)
-            # Server requires auth even for /v1/models
-            api_key = self._resolve_api_key()
-            if api_key:
-                req.add_header("Authorization", f"Bearer {api_key}")
-            resp = urllib.request.urlopen(req, timeout=3)
-            return resp.status == 200
-        except urllib.error.HTTPError as e:
-            # 401 means server is running but auth failed - still counts as "running"
-            if e.code == 401:
-                return True
-            return False
-        except Exception:
-            return False
+        """True when the oMLX server responds (401 still counts as up)."""
+        return omlx_api.ping() in ("up", "up_unauthorized")
 
     def _find_cli(self) -> str | None:
         """Find the omlx CLI executable."""
@@ -117,34 +99,9 @@ class OmlxManager:
                 return path
         return None
 
-    def _resolve_api_key(self) -> str:
-        """Resolve the oMLX API key from various sources."""
-        # Try Wispy's config first
-        key = config.get_api_key()
-        if key:
-            return key
-
-        # Try oMLX's own settings
-        omlx_settings = Path.home() / ".omlx" / "settings.json"
-        if omlx_settings.exists():
-            try:
-                data = json.loads(omlx_settings.read_text())
-                return (data.get("auth", {}).get("api_key") or "").strip()
-            except (json.JSONDecodeError, OSError):
-                pass
-
-        return ""
-
     def _check_model_available(self) -> bool:
         """Check if the default model is available on the server."""
-        try:
-            models = self._admin_api("GET", "/admin/api/models")
-            if models and "models" in models:
-                model_ids = [m["id"] for m in models["models"]]
-                return DEFAULT_MODEL_ID in model_ids
-        except Exception:
-            pass
-        return False
+        return any(m.get("id") == DEFAULT_MODEL_ID for m in omlx_api.admin_models())
 
     def _compose_message(self) -> str:
         """Human-readable status message."""
@@ -219,7 +176,7 @@ class OmlxManager:
     def ensure_model(self, on_status=None) -> bool:
         """Ensure the default model is downloaded. Returns True if ready.
 
-        Uses the oMLX admin API to search, download, and poll progress.
+        Uses the oMLX admin API to download and poll progress.
         """
         if self._check_model_available():
             self._status.model_ready = True
@@ -230,11 +187,10 @@ class OmlxManager:
             on_status(f"Downloading {DEFAULT_MODEL_REPO}…")
 
         try:
-            # Start the download
-            result = self._admin_api("POST", "/admin/api/hf/download", {
+            result = omlx_api.request("POST", "/admin/api/hf/download", {
                 "repo_id": DEFAULT_MODEL_REPO
             })
-            if not result or not result.get("success"):
+            if not result or "task" not in result:
                 self._status.message = "Failed to start model download"
                 return False
 
@@ -244,7 +200,7 @@ class OmlxManager:
             # Poll for completion
             deadline = time.monotonic() + 600  # 10 minute timeout
             while time.monotonic() < deadline:
-                tasks = self._admin_api("GET", "/admin/api/hf/tasks")
+                tasks = omlx_api.request("GET", "/admin/api/hf/tasks")
                 if not tasks:
                     break
 
@@ -280,35 +236,6 @@ class OmlxManager:
         return False
 
     # ------------------------------------------------------------------
-    # Admin API Helper
-    # ------------------------------------------------------------------
-
-    def _admin_api(self, method: str, path: str, body: dict | None = None) -> dict | None:
-        """Make a request to the oMLX admin API."""
-        url = f"{self._base_url}{path}"
-        headers = {"Content-Type": "application/json"}
-
-        # Get API key
-        api_key = self._status.api_key or self._resolve_api_key()
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        try:
-            data = json.dumps(body).encode() if body else None
-            req = urllib.request.Request(url, data=data, headers=headers, method=method)
-            resp = urllib.request.urlopen(req, timeout=30)
-            return json.loads(resp.read().decode())
-        except urllib.error.HTTPError as e:
-            # Try to read error body
-            try:
-                error_body = json.loads(e.read().decode())
-                return {"error": error_body}
-            except Exception:
-                return {"error": str(e)}
-        except Exception:
-            return None
-
-    # ------------------------------------------------------------------
     # Install Guidance
     # ------------------------------------------------------------------
 
@@ -321,18 +248,9 @@ class OmlxManager:
         import platform
         import sys
 
-        # Check Python version
-        if not (3, 11) <= sys.version_info[:2] <= (3, 13):
-            return False
-
-        # Check platform
-        if platform.system() != "Darwin":
-            return False
-
-        if platform.machine() != "arm64":
-            return False
-
-        return True
+        return (platform.system() == "Darwin"
+                and platform.machine() == "arm64"
+                and (3, 11) <= sys.version_info[:2] <= (3, 13))
 
     def install_via_pip(self, on_status=None) -> bool:
         """Install oMLX via pip into a dedicated venv.
