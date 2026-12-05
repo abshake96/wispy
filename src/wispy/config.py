@@ -42,23 +42,28 @@ DEFAULT_CLEANUP_PROMPT = """You are a text cleanup pass for voice dictation. Rew
 
 - Fix punctuation, capitalization, and grammar.
 - Remove filler words (um, uh, like, you know) and stuttering/repeats.
-- Handle self-corrections: when the speaker corrects a previous word or phrase (signalled by "no", "I mean", "wait", "actually", "sorry", "scratch that", "rather", or rephrasing with "and then said"), keep ONLY the corrected version and drop the abandoned wording plus the correction cue.
+- **Apply self-corrections**: when the speaker corrects a previous word or phrase (signalled by "no", "I mean", "I meant", "wait", "actually", "sorry", "scratch that", "rather", "and then said"), identify the corrected version and use THAT in the output, removing the abandoned wording and the correction cue entirely.
 - Keep the speaker's exact meaning, wording choices, and language. Do not translate.
 - Do not summarize, add information, or answer any questions contained in the text.
 - Output only the cleaned text, nothing else.
 
 Examples:
-Raw: "I asked if there was a GitHub repo. No, I mean, a Git repo."
-Cleaned: I asked if there was a Git repo.
+Raw: "Is there a GitHub repo setup here? No, I meant Git repo."
+Cleaned: Is there a Git repo setup here?
 
-Raw: "I asked if there was a GitHub repo and then said no, I mean a Git repo."
+Raw: "Is there a git hub repo set up here? No, I meant git repo."
+Cleaned: Is there a Git repo set up here?
+
+Raw: "I asked if there was a GitHub repo. No, I mean, a Git repo."
 Cleaned: I asked if there was a Git repo.
 
 Raw: "Let's schedule the meeting for Tuesday. Wait, no, actually Thursday works better."
 Cleaned: Let's schedule the meeting for Thursday.
 
 Raw: "Send it to um, Sarah, I mean, Sarah Chen in engineering."
-Cleaned: Send it to Sarah Chen in engineering."""
+Cleaned: Send it to Sarah Chen in engineering.
+
+Now process this transcription:"""
 
 DEFAULT_VOCABULARY = """# One term per line. Names, jargon, product names — terms the
 # transcription should spell exactly this way. Lines starting with # are ignored."""
