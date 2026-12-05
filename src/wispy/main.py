@@ -92,15 +92,18 @@ def _on_key_press(key) -> None:
 
 
 def _on_key_release(key) -> None:
+    global _pending_context
     if key != PTT_KEY or not _recording:
         return
     samples = _stop_recording()
     if samples is None or float(np.sqrt(np.mean(samples**2))) < SILENCE_RMS:
         print("[ptt] no speech — skipped", flush=True)
+        _pending_context = None
         _menubar.set_idle()
         return
     _menubar.set_transcribing()
     _job_q.put((samples, _pending_context))
+    _pending_context = None  # don't keep a field-text snapshot around
     print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
 
 
@@ -129,10 +132,19 @@ def _paste_at_cursor(text: str) -> None:
 
 def _worker() -> None:
     """Consume recordings; run the two-pass pipeline; paste the result."""
-    client = pipeline.OmlxClient(api_key=config.get_api_key())
+    client: pipeline.OmlxClient | None = None
+    client_key = ""
     while True:
         samples, ctx = _job_q.get()
         try:
+            # Recreate the client when the API key changes (user may edit it
+            # from the menu after launch).
+            key = config.get_api_key()
+            if client is None or key != client_key:
+                if client is not None:
+                    client.close()
+                client = pipeline.OmlxClient(api_key=key)
+                client_key = key
             audio_b64 = pipeline.encode_wav(samples)
             raw, final = pipeline.transcribe_and_cleanup(
                 audio_b64,

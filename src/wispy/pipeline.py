@@ -9,8 +9,7 @@ preserve-these-terms instruction in cleanup.
 from __future__ import annotations
 
 import base64
-import os
-import tempfile
+import io
 import time
 import wave
 
@@ -28,18 +27,15 @@ def base_url() -> str:
 
 
 def encode_wav(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> str:
-    """Float32 mono samples → base64 int16 WAV."""
+    """Float32 mono samples → base64 int16 WAV (in memory, no temp file)."""
     pcm = (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16)
-    buf = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-    with wave.open(buf.name, "wb") as wf:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm.tobytes())
-    with open(buf.name, "rb") as fh:
-        data = base64.b64encode(fh.read()).decode()
-    os.unlink(buf.name)
-    return data
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 def build_transcribe_prompt(vocab_line: str = "", app_context_block: str = "") -> str:
