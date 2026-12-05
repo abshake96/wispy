@@ -107,6 +107,7 @@ class WispyMenuBar(rumps.App):
             text_menu,
             advanced_menu,
             None,  # separator
+            rumps.MenuItem("Reload Configs", callback=self._on_reload_configs),
             rumps.MenuItem("Show Config Files…", callback=self._on_reveal),
             rumps.MenuItem("Open oMLX…", callback=self._on_open_omlx),
         ]
@@ -135,15 +136,6 @@ class WispyMenuBar(rumps.App):
                 ):
                     return
             config.open_in_editor(item.key)
-            # Rebuild menu after 30s to allow editor to save
-            # Note: This is a best-effort approach. If you save later,
-            # the menu won't update until the next app restart or reset.
-            import threading
-            import time
-            def rebuild_after_delay():
-                time.sleep(30)
-                self._rebuild_menu()
-            threading.Thread(target=rebuild_after_delay, daemon=True).start()
         return callback
 
     def _make_reset(self, item: config.Item):
@@ -165,6 +157,12 @@ class WispyMenuBar(rumps.App):
 
     def _on_reveal(self, _sender) -> None:
         config.reveal_config_dir()
+    
+    def _on_reload_configs(self, _sender) -> None:
+        """Manually reload configs and rebuild menu."""
+        self._rebuild_menu()
+        # Show a brief notification
+        rumps.notification("Wispy", "Configs Reloaded", "Menu updated with current config state.")
 
     def _on_open_omlx(self, _sender) -> None:
         subprocess.run(["open", "http://localhost:8000"], check=False)
