@@ -153,8 +153,7 @@ class WispyMenuBar(rumps.App):
     def _on_reload_configs(self, _sender) -> None:
         """Manually reload configs and rebuild menu."""
         self._rebuild_menu()
-        # Update status to show reload happened
-        self.set_status("⏳", "Configs reloaded")
+        # Note: _rebuild_menu() already sets status to IDLE
 
     def _on_open_omlx(self, _sender) -> None:
         subprocess.run(["open", "http://localhost:8000"], check=False)
