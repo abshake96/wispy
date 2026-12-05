@@ -202,6 +202,33 @@ def get_omlx_models() -> list[str]:
         return []
 
 
+def get_omlx_models_by_type() -> dict[str, list[str]]:
+    """Fetch available models grouped by type (audio_stt, vlm, llm, etc.)."""
+    import urllib.request
+    import json
+    
+    api_key = get_api_key()
+    if not api_key:
+        return {}
+    
+    try:
+        req = urllib.request.Request(
+            "http://localhost:8000/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"}
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+            models = data.get("data", [])
+            
+            by_type: dict[str, list[str]] = {}
+            for m in models:
+                model_type = m.get("model_type", "unknown")
+                by_type.setdefault(model_type, []).append(m["id"])
+            return by_type
+    except Exception:
+        return {}
+
+
 # --- Context injection -----------------------------------------------------
 
 

@@ -44,14 +44,15 @@ class WispyMenuBar(rumps.App):
         # Models submenu
         models_menu = rumps.MenuItem("Models")
         
-        # Fetch available models from oMLX
-        available_models = config.get_omlx_models()
+        # Fetch available models from oMLX, grouped by type
+        models_by_type = config.get_omlx_models_by_type()
         
-        # Transcribe model submenu
+        # Transcribe model submenu: audio_stt + vlm (models that can take audio)
         transcribe_menu = rumps.MenuItem("Transcribe Model")
         current_transcribe = config.get("transcribe_model")
-        if available_models:
-            for model in available_models:
+        transcribe_models = models_by_type.get("audio_stt", []) + models_by_type.get("vlm", [])
+        if transcribe_models:
+            for model in transcribe_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("transcribe_model", model))
                 item.state = 1 if model == current_transcribe else 0
                 transcribe_menu.add(item)
@@ -61,11 +62,12 @@ class WispyMenuBar(rumps.App):
                                               callback=self._make_edit(config.ITEMS["transcribe_model"])))
         models_menu.add(transcribe_menu)
         
-        # Cleanup model submenu
+        # Cleanup model submenu: llm + vlm (text-capable models)
         cleanup_menu = rumps.MenuItem("Cleanup Model")
         current_cleanup = config.get("cleanup_model")
-        if available_models:
-            for model in available_models:
+        cleanup_models = models_by_type.get("llm", []) + models_by_type.get("vlm", [])
+        if cleanup_models:
+            for model in cleanup_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("cleanup_model", model))
                 item.state = 1 if model == current_cleanup else 0
                 cleanup_menu.add(item)
