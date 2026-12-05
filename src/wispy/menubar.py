@@ -87,7 +87,7 @@ class WispyMenuBar(rumps.App):
         for key in ["cleanup_prompt", "vocabulary", "personal_info"]:
             item = config.ITEMS[key]
             text_menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
-                                        callback=self._make_edit_window(item)))
+                                        callback=self._make_edit(item)))
             if item.default and config.is_custom(key):
                 text_menu.add(rumps.MenuItem(f"Reset {item.menu_label}",
                                             callback=self._make_reset(item)))
@@ -97,7 +97,7 @@ class WispyMenuBar(rumps.App):
         advanced_menu.add(rumps.MenuItem("Capture App Context",
                                         callback=self._on_toggle_context))
         advanced_menu.add(rumps.MenuItem("Edit API Key…",
-                                        callback=self._make_edit_window(config.ITEMS["api_key"])))
+                                        callback=self._make_edit(config.ITEMS["api_key"])))
         
         # Build the main menu
         menu = [
@@ -147,42 +147,17 @@ class WispyMenuBar(rumps.App):
                 config.reset(item.key)
         return callback
     
-    def _make_edit_window(self, item: config.Item):
-        """Edit a config item using rumps.Window (in-app, no external editor)."""
+    def _make_edit(self, item: config.Item):
         def callback(_sender) -> None:
-            current_value = config.get(item.key)
-            
-            # For secret items, show a warning first
             if item.secret:
                 if not rumps.alert(
                     title="Edit API key?",
-                    message="This value is stored unencrypted in your home directory.",
-                    ok="Continue", cancel="Cancel",
+                    message="This opens the key file in your text editor. "
+                            "The file is stored unencrypted in your home directory.",
+                    ok="Open", cancel="Cancel",
                 ):
                     return
-            
-            # Create a window for editing
-            win = rumps.Window(
-                title=f"Edit {item.menu_label}",
-                message=item.editor_hint or f"Edit {item.menu_label}:",
-                default_text=current_value,
-                dimensions=(500, 400),
-                ok="Save",
-                cancel="Cancel",
-            )
-            
-            # Run the window (blocks until user clicks OK or Cancel)
-            response = win.run()
-            
-            # If user clicked OK, save the new value
-            if response.clicked:
-                new_value = response.text
-                if new_value.strip() == item.default.strip():
-                    # User restored to default, remove the file
-                    config.reset(item.key)
-                else:
-                    config.set(item.key, new_value)
-        
+            config.open_in_editor(item.key)
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
