@@ -127,14 +127,8 @@ class WispyMenuBar(rumps.App):
 
     def _make_edit(self, item: config.Item):
         def callback(_sender) -> None:
-            if item.secret:
-                if not rumps.alert(
-                    title="Edit API key?",
-                    message="This opens the key file in your text editor. "
-                            "The file is stored unencrypted in your home directory.",
-                    ok="Open", cancel="Cancel",
-                ):
-                    return
+            # Note: rumps.alert hangs LSUIElement apps, so we skip the confirmation
+            # for secret items and just open the editor directly
             config.open_in_editor(item.key)
         return callback
 
@@ -142,13 +136,12 @@ class WispyMenuBar(rumps.App):
         def callback(_sender) -> None:
             if not config.is_custom(item.key):
                 return
-            label = "Reset to default" if item.default else "Remove"
-            if rumps.alert(title=f"{label} {item.menu_label}?",
-                           message="This deletes your saved override file."):
-                config.reset(item.key)
-                # Show confirmation and hint to reload configs if needed
-                rumps.notification("Wispy", f"{item.menu_label} Reset", 
-                                 "Click 'Reload Configs' to update the menu.")
+            # Reset immediately without alert (rumps.alert hangs LSUIElement apps)
+            config.reset(item.key)
+            # Show notification instead
+            label = "Reset" if item.default else "Removed"
+            rumps.notification("Wispy", f"{item.menu_label} {label}",
+                             "Click 'Reload Configs' to update the menu.")
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
