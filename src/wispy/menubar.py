@@ -135,12 +135,12 @@ class WispyMenuBar(rumps.App):
                 ):
                     return
             config.open_in_editor(item.key)
-            # Rebuild menu after a delay to allow editor to save
+            # Rebuild menu after 10s to allow editor to save
             # This will show/hide reset buttons based on is_custom()
             import threading
             import time
             def rebuild_after_delay():
-                time.sleep(2)
+                time.sleep(10)
                 self._rebuild_menu()
             threading.Thread(target=rebuild_after_delay, daemon=True).start()
         return callback
