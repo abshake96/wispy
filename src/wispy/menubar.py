@@ -138,8 +138,8 @@ class WispyMenuBar(rumps.App):
                 return
             # Reset immediately without alert (rumps.alert hangs LSUIElement apps)
             config.reset(item.key)
-            # Update status to show reset happened
-            self.set_status("⏳", f"{item.menu_label} reset — click 'Reload Configs' to update menu")
+            # Update status to show reset happened (use ERROR icon to be visible)
+            self.set_status(ERROR[0], f"{item.menu_label} reset — click 'Reload Configs' to update menu")
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
@@ -161,15 +161,14 @@ class WispyMenuBar(rumps.App):
     
     def _rebuild_menu(self) -> None:
         """Rebuild the menu to reflect current config state (e.g., show/hide reset buttons)."""
+        print("[ui] Rebuilding menu...", file=sys.stderr, flush=True)
         # Clear the existing menu first
         self.menu.clear()
         # Rebuild
         self._build_menu()
-        # Reset status to idle (force immediate update)
+        # Set status to idle (the _tick timer will apply it on next cycle)
         self._pending = IDLE
-        self._applied = IDLE
-        self.title = IDLE[0]
-        self._status_item.title = IDLE[1]
+        print(f"[ui] Set pending to idle", file=sys.stderr, flush=True)
 
     # --- Status API (callable from any thread) ----------------------------
 
