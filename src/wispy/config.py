@@ -181,8 +181,12 @@ def get_api_key() -> str:
     return ""
 
 
-def get_omlx_models() -> list[str]:
-    """Fetch available models from the oMLX server. Returns empty list on error."""
+def get_omlx_models_admin() -> list[dict]:
+    """Fetch detailed model info from oMLX admin API.
+    
+    Returns list of model dicts with: id, estimated_size_formatted, model_type,
+    dflash_compatible, engine_type, model_context_length, etc.
+    """
     import urllib.request
     import json
     
@@ -192,12 +196,12 @@ def get_omlx_models() -> list[str]:
     
     try:
         req = urllib.request.Request(
-            "http://localhost:8000/v1/models",
+            "http://localhost:8000/admin/api/models",
             headers={"Authorization": f"Bearer {api_key}"}
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             data = json.loads(resp.read().decode())
-            return [m["id"] for m in data.get("data", [])]
+            return data.get("models", [])
     except Exception:
         return []
 
@@ -229,8 +233,10 @@ def get_omlx_models_by_type() -> dict[str, list[str]]:
         return {}
 
 
-def get_audio_capable_models() -> list[str]:
-    """Fetch models that support audio input.
+def get_audio_capable_models() -> list[dict]:
+    """Fetch models that support audio input, with metadata.
+    
+    Returns list of model dicts with: id, estimated_size_formatted, etc.
     
     oMLX doesn't expose detailed audio capability, so we filter by known patterns:
     - audio_stt models (Parakeet, etc.)
@@ -238,51 +244,45 @@ def get_audio_capable_models() -> list[str]:
     
     Other VLMs (Qwen, Inkling) support text+image but NOT audio.
     
-    Also filters out speculative decoding variants (MTP, DFlash, oQ) to show
-    only base models.
+    Also filters out DFlash2-incompatible models.
     """
-    by_type = get_omlx_models_by_type()
+    models = get_omlx_models_admin()
     
-    # Dedicated ASR models
-    audio_models = by_type.get("audio_stt", [])
-    
-    # Gemma 4 VLMs (the only VLMs with audio support)
-    vlm_models = by_type.get("vlm", [])
-    audio_models.extend([m for m in vlm_models if "gemma-4" in m.lower()])
-    
-    # Filter out speculative decoding variants
-    audio_models = [m for m in audio_models if not _is_speculative_variant(m)]
+    # Filter for audio-capable models
+    audio_models = []
+    for m in models:
+        model_id = m.get("id", "")
+        model_type = m.get("model_type", "")
+        
+        # Dedicated ASR models
+        if model_type == "audio_stt":
+            audio_models.append(m)
+            continue
+        
+        # Gemma 4 VLMs (the only VLMs with audio support)
+        if model_type == "vlm" and "gemma-4" in model_id.lower():
+            audio_models.append(m)
     
     return audio_models
 
 
-def _is_speculative_variant(model_id: str) -> bool:
-    """Check if a model is a speculative decoding variant that doesn't work.
+def get_cleanup_models() -> list[dict]:
+    """Fetch models suitable for text cleanup (LLMs + VLMs), with metadata.
     
-    DFlash2 models are speculative decoding variants that don't work properly.
-    oQ (quantization) and MTP (Multi-Token Prediction) are valid models.
+    Returns list of model dicts with: id, estimated_size_formatted, etc.
+    
+    Filters out DFlash2 draft models (they don't work as standalone models).
     """
-    model_lower = model_id.lower()
-    # Only filter out DFlash2 variants
-    if 'dflash' in model_lower:
-        return True
-    return False
-
-
-def get_cleanup_models() -> list[str]:
-    """Fetch models suitable for text cleanup (LLMs + VLMs).
+    models = get_omlx_models_admin()
     
-    Filters out speculative decoding variants to show only base models.
-    """
-    by_type = get_omlx_models_by_type()
+    # LLMs + VLMs (text-capable), excluding DFlash2 draft models
+    cleanup_models = [
+        m for m in models
+        if m.get("model_type") in ("llm", "vlm")
+        and 'dflash' not in m.get("id", "").lower()
+    ]
     
-    # LLMs + VLMs (text-capable)
-    models = by_type.get("llm", []) + by_type.get("vlm", [])
-    
-    # Filter out speculative decoding variants
-    models = [m for m in models if not _is_speculative_variant(m)]
-    
-    return models
+    return cleanup_models
 
 
 # --- Context injection -----------------------------------------------------

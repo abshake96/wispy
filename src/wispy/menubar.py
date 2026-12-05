@@ -44,17 +44,20 @@ class WispyMenuBar(rumps.App):
         # Models submenu
         models_menu = rumps.MenuItem("Models")
         
-        # Fetch available models from oMLX, grouped by type
-        models_by_type = config.get_omlx_models_by_type()
+        # Fetch available models from oMLX admin API (with metadata)
         audio_models = config.get_audio_capable_models()
+        cleanup_models = config.get_cleanup_models()
         
         # Transcribe model submenu: only models that actually support audio
         transcribe_menu = rumps.MenuItem("Transcribe Model")
         current_transcribe = config.get("transcribe_model")
         if audio_models:
-            for model in audio_models:
-                item = rumps.MenuItem(model, callback=self._make_model_selector("transcribe_model", model))
-                item.state = 1 if model == current_transcribe else 0
+            for model_dict in audio_models:
+                model_id = model_dict.get("id", "")
+                size = model_dict.get("estimated_size_formatted", "")
+                label = f"{model_id} ({size})" if size else model_id
+                item = rumps.MenuItem(label, callback=self._make_model_selector("transcribe_model", model_id))
+                item.state = 1 if model_id == current_transcribe else 0
                 transcribe_menu.add(item)
         else:
             # Fallback to text editor if can't fetch models
@@ -62,14 +65,16 @@ class WispyMenuBar(rumps.App):
                                               callback=self._make_edit(config.ITEMS["transcribe_model"])))
         models_menu.add(transcribe_menu)
         
-        # Cleanup model submenu: llm + vlm (text-capable models, base only)
+        # Cleanup model submenu: llm + vlm (text-capable models)
         cleanup_menu = rumps.MenuItem("Cleanup Model")
         current_cleanup = config.get("cleanup_model")
-        cleanup_models = config.get_cleanup_models()
         if cleanup_models:
-            for model in cleanup_models:
-                item = rumps.MenuItem(model, callback=self._make_model_selector("cleanup_model", model))
-                item.state = 1 if model == current_cleanup else 0
+            for model_dict in cleanup_models:
+                model_id = model_dict.get("id", "")
+                size = model_dict.get("estimated_size_formatted", "")
+                label = f"{model_id} ({size})" if size else model_id
+                item = rumps.MenuItem(label, callback=self._make_model_selector("cleanup_model", model_id))
+                item.state = 1 if model_id == current_cleanup else 0
                 cleanup_menu.add(item)
         else:
             # Fallback to text editor if can't fetch models
