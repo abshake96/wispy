@@ -165,8 +165,11 @@ class WispyMenuBar(rumps.App):
         self.menu.clear()
         # Rebuild
         self._build_menu()
-        # Reset status to idle
-        self.set_idle()
+        # Reset status to idle (force immediate update)
+        self._pending = IDLE
+        self._applied = IDLE
+        self.title = IDLE[0]
+        self._status_item.title = IDLE[1]
 
     # --- Status API (callable from any thread) ----------------------------
 
