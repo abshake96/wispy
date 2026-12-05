@@ -27,7 +27,8 @@ class Item:
     filename: str            # file name under CONFIG_DIR
     default: str             # value when the file is absent/empty
     menu_label: str          # "Edit <label>…" menu entry
-    secret: bool = False     # confirm before opening (API keys)
+    editor_hint: str = ""    # shown in the edit window
+    secret: bool = False     # confirm before editing (API keys)
 
 
 ITEMS: dict[str, Item] = {}
@@ -77,15 +78,22 @@ DEFAULT_PERSONAL_INFO = """# Labeled lines about you, injected into every transc
 
 _ITEMS = (
     Item("cleanup_prompt", "cleanup_prompt.txt", DEFAULT_CLEANUP_PROMPT,
-         "Cleanup Prompt"),
-    Item("vocabulary", "vocabulary.txt", DEFAULT_VOCABULARY, "Vocabulary"),
+         "Cleanup Prompt",
+         editor_hint="Prompt for the text cleanup pass after transcription."),
+    Item("vocabulary", "vocabulary.txt", DEFAULT_VOCABULARY, "Vocabulary",
+         editor_hint="One term per line. Lines starting with # are ignored."),
     Item("personal_info", "personal_info.txt", DEFAULT_PERSONAL_INFO,
-         "Personal Info"),
+         "Personal Info",
+         editor_hint="Labeled lines about you (Name:, Email:, etc.)."),
     Item("transcribe_model", "transcribe_model.txt", DEFAULT_TRANSCRIBE_MODEL,
-         "Transcribe Model"),
+         "Transcribe Model",
+         editor_hint="oMLX model id for audio transcription."),
     Item("cleanup_model", "cleanup_model.txt", DEFAULT_CLEANUP_MODEL,
-         "Cleanup Model"),
-    Item("api_key", "omlx_api_key.txt", "", "oMLX API Key", secret=True),
+         "Cleanup Model",
+         editor_hint="oMLX model id for the cleanup pass."),
+    Item("api_key", "omlx_api_key.txt", "", "oMLX API Key",
+         editor_hint="API key for the oMLX server. Stored unencrypted.",
+         secret=True),
 )
 ITEMS.update({item.key: item for item in _ITEMS})
 
