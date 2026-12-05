@@ -83,4 +83,38 @@ def test_context_toggle(config_dir):
     config.set_context_enabled(False)
     assert config.context_enabled() is False
     config.set_context_enabled(True)
+
+
+# --- model list filtering ------------------------------------------------------
+
+def test_get_model_lists_filters(config_dir, monkeypatch):
+    models = [
+        {"id": "parakeet-tdt-0.6b-v2", "model_type": "audio_stt"},
+        {"id": "gemma-4-E2B-it-qat-4bit", "model_type": "vlm"},
+        {"id": "qwen3-vl-8b", "model_type": "vlm"},          # no audio
+        {"id": "gemma-4-26B-dflash2-draft", "model_type": "vlm"},  # draft, no dflash filter for audio? 
+        {"id": "llama-3-8b", "model_type": "llm"},
+        {"id": "llama-3-8b-dflash2", "model_type": "llm"},   # draft, excluded
+        {"id": "embedding-gemma", "model_type": "embedding"},
+    ]
+    monkeypatch.setattr(config, "get_omlx_models_admin", lambda: models)
+    audio, cleanup = config.get_model_lists()
+
+    audio_ids = {m["id"] for m in audio}
+    assert "parakeet-tdt-0.6b-v2" in audio_ids          # audio_stt
+    assert "gemma-4-E2B-it-qat-4bit" in audio_ids       # gemma-4 vlm
+    assert "qwen3-vl-8b" not in audio_ids               # non-gemma vlm
+    assert "llama-3-8b" not in audio_ids
+
+    cleanup_ids = {m["id"] for m in cleanup}
+    assert "llama-3-8b" in cleanup_ids
+    assert "llama-3-8b-dflash2" not in cleanup_ids      # drafts excluded
+    assert "embedding-gemma" not in cleanup_ids
+    assert "gemma-4-E2B-it-qat-4bit" in cleanup_ids     # vlm is text-capable
+
+
+def test_get_model_lists_unreachable(config_dir, monkeypatch):
+    monkeypatch.setattr(config, "get_omlx_models_admin", lambda: [])
+    audio, cleanup = config.get_model_lists()
+    assert audio == [] and cleanup == []
     assert config.context_enabled() is True

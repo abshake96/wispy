@@ -186,56 +186,27 @@ def get_omlx_models_admin() -> list[dict]:
     return omlx_api.admin_models()
 
 
-def get_audio_capable_models() -> list[dict]:
-    """Fetch models that support audio input, with metadata.
-    
-    Returns list of model dicts with: id, estimated_size_formatted, etc.
-    
-    oMLX doesn't expose detailed audio capability, so we filter by known patterns:
-    - audio_stt models (Parakeet, etc.)
-    - Gemma 4 models (E2B, E4B, 26B, 31B) — the only VLMs with native audio support
-    
-    Other VLMs (Qwen, Inkling) support text+image but NOT audio.
-    
-    Also filters out DFlash2-incompatible models.
+def get_model_lists() -> tuple[list[dict], list[dict]]:
+    """One admin-API fetch → (audio_capable, cleanup_suitable) model lists.
+
+    oMLX doesn't expose detailed audio capability, so we filter by known
+    patterns: audio_stt models (Parakeet, …) and Gemma 4 VLMs — the only
+    VLMs with native audio support (Qwen, Inkling etc. are text+image only).
+    Cleanup takes llm + vlm, excluding DFlash2 draft models (they don't work
+    standalone).
     """
     models = get_omlx_models_admin()
-    
-    # Filter for audio-capable models
-    audio_models = []
-    for m in models:
-        model_id = m.get("id", "")
-        model_type = m.get("model_type", "")
-        
-        # Dedicated ASR models
-        if model_type == "audio_stt":
-            audio_models.append(m)
-            continue
-        
-        # Gemma 4 VLMs (the only VLMs with audio support)
-        if model_type == "vlm" and "gemma-4" in model_id.lower():
-            audio_models.append(m)
-    
-    return audio_models
-
-
-def get_cleanup_models() -> list[dict]:
-    """Fetch models suitable for text cleanup (LLMs + VLMs), with metadata.
-    
-    Returns list of model dicts with: id, estimated_size_formatted, etc.
-    
-    Filters out DFlash2 draft models (they don't work as standalone models).
-    """
-    models = get_omlx_models_admin()
-    
-    # LLMs + VLMs (text-capable), excluding DFlash2 draft models
-    cleanup_models = [
+    audio = [
+        m for m in models
+        if m.get("model_type") == "audio_stt"
+        or (m.get("model_type") == "vlm" and "gemma-4" in m.get("id", "").lower())
+    ]
+    cleanup = [
         m for m in models
         if m.get("model_type") in ("llm", "vlm")
-        and 'dflash' not in m.get("id", "").lower()
+        and "dflash" not in m.get("id", "").lower()
     ]
-    
-    return cleanup_models
+    return audio, cleanup
 
 
 # --- Context injection -----------------------------------------------------

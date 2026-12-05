@@ -27,100 +27,36 @@ SETUP = ("🔧", "Setup required")
 
 class WispyMenuBar(rumps.App):
     def __init__(self) -> None:
-        super().__init__(name="Wispy", title="🔧", quit_button="Quit")
-        self._status_item = rumps.MenuItem("Initializing…")
+        super().__init__(name="Wispy", title=SETUP[0], quit_button="Quit")
         self._omlx = omlx_manager.OmlxManager()
-        self._build_menu()
 
         # Thread → main-thread handoff: workers only assign these attributes
         # (atomic under CPython); the timer applies them on the next tick.
         self._pending: tuple[str, str] | None = None
         self._applied: tuple[str, str] | None = None
 
-        # Start oMLX setup check in background
-        threading.Thread(target=self._check_omlx_setup, daemon=True).start()
+        self._build_menu()
+
+        # Detect oMLX in the background; rebuild the menu after detection so
+        # the setup section reflects reality (menu is built before detect()).
+        threading.Thread(target=self._initial_setup_check, daemon=True).start()
 
     # --- Menu -------------------------------------------------------------
 
     def _build_menu(self) -> None:
-        # Status line at the top
-        status_item = rumps.MenuItem("Initializing…")
-        self._status_item = status_item
+        status = self._omlx.status
+        ready = status.server_running and status.model_ready
 
-        # Check oMLX status for setup section
-        omlx_status = self._omlx.status
+        self._status_item = rumps.MenuItem("Initializing…")
+        menu: list = [self._status_item, None]  # separator
 
-        # Build menu items
-        menu = [status_item, None]  # separator
+        if not ready:
+            menu += [self._build_setup_menu(status), None]
 
-        # Setup section (only shown if oMLX not ready)
-        if not omlx_status.server_running or not omlx_status.model_ready:
-            menu.append(self._build_setup_menu(omlx_status))
-            menu.append(None)  # separator
-
-        # Models submenu
-        models_menu = rumps.MenuItem("Models")
-
-        # Fetch available models from oMLX admin API (with metadata)
-        audio_models = config.get_audio_capable_models()
-        cleanup_models = config.get_cleanup_models()
-
-        # Transcribe model submenu: only models that actually support audio
-        transcribe_menu = rumps.MenuItem("Transcribe Model")
-        current_transcribe = config.get("transcribe_model")
-        if audio_models:
-            for model_dict in audio_models:
-                model_id = model_dict.get("id", "")
-                size = model_dict.get("estimated_size_formatted", "")
-                label = f"{model_id} ({size})" if size else model_id
-                item = rumps.MenuItem(label, callback=self._make_model_selector("transcribe_model", model_id))
-                item.state = 1 if model_id == current_transcribe else 0
-                transcribe_menu.add(item)
-        else:
-            # Fallback to text editor if can't fetch models
-            transcribe_menu.add(rumps.MenuItem("Edit…",
-                                              callback=self._make_edit(config.ITEMS["transcribe_model"])))
-        models_menu.add(transcribe_menu)
-
-        # Cleanup model submenu: llm + vlm (text-capable models)
-        cleanup_menu = rumps.MenuItem("Cleanup Model")
-        current_cleanup = config.get("cleanup_model")
-        if cleanup_models:
-            for model_dict in cleanup_models:
-                model_id = model_dict.get("id", "")
-                size = model_dict.get("estimated_size_formatted", "")
-                label = f"{model_id} ({size})" if size else model_id
-                item = rumps.MenuItem(label, callback=self._make_model_selector("cleanup_model", model_id))
-                item.state = 1 if model_id == current_cleanup else 0
-                cleanup_menu.add(item)
-        else:
-            # Fallback to text editor if can't fetch models
-            cleanup_menu.add(rumps.MenuItem("Edit…",
-                                           callback=self._make_edit(config.ITEMS["cleanup_model"])))
-        models_menu.add(cleanup_menu)
-
-        # Text Processing submenu
-        text_menu = rumps.MenuItem("Text Processing")
-        for key in ["cleanup_prompt", "vocabulary", "personal_info"]:
-            item = config.ITEMS[key]
-            text_menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
-                                        callback=self._make_edit(item)))
-            if item.default and config.is_custom(key):
-                text_menu.add(rumps.MenuItem(f"Reset {item.menu_label}",
-                                            callback=self._make_reset(item)))
-
-        # Advanced submenu
-        advanced_menu = rumps.MenuItem("Advanced")
-        advanced_menu.add(rumps.MenuItem("Capture App Context",
-                                        callback=self._on_toggle_context))
-        advanced_menu.add(rumps.MenuItem("Edit API Key…",
-                                        callback=self._make_edit(config.ITEMS["api_key"])))
-
-        # Add remaining menu items
         menu += [
-            models_menu,
-            text_menu,
-            advanced_menu,
+            self._build_models_menu(),
+            self._build_text_menu(),
+            self._build_advanced_menu(),
             None,  # separator
             rumps.MenuItem("Reload Configs", callback=self._on_reload_configs),
             rumps.MenuItem("Show Config Files…", callback=self._on_reveal),
@@ -128,116 +64,149 @@ class WispyMenuBar(rumps.App):
         ]
 
         self.menu = menu
-        # Set the checkmark state for the context toggle
-        for key, item in advanced_menu.items():
-            if "Capture App Context" in item.title:
-                item.state = 1 if config.context_enabled() else 0
-                break
+        self._status_item.title = self._applied[1] if self._applied else self._compose_initial_status()
+
+    def _compose_initial_status(self) -> str:
+        """Status line right after (re)building, before any async update."""
+        if self._applied:
+            return self._applied[1]
+        status = self._omlx.status
+        if status.server_running and status.model_ready:
+            return IDLE[1]
+        return status.message or SETUP[1]
 
     def _build_setup_menu(self, status: omlx_manager.OmlxStatus) -> rumps.MenuItem:
-        """Build the oMLX setup section for the menu."""
+        """Setup section, shown only while oMLX isn't fully ready."""
         setup_menu = rumps.MenuItem("⚙️ Setup oMLX")
 
         if not status.server_running:
-            # Server not running
             if status.cli_available:
-                # CLI exists but server not running - offer to start
-                setup_menu.add(rumps.MenuItem(
-                    "Start oMLX Server",
-                    callback=self._on_start_omlx
-                ))
+                setup_menu.add(rumps.MenuItem("Start oMLX Server",
+                                              callback=self._on_start_omlx))
             else:
-                # Not installed - show install options
-                setup_menu.add(rumps.MenuItem(
-                    "Install oMLX App (recommended)",
-                    callback=self._on_install_omlx_app
-                ))
-
+                setup_menu.add(rumps.MenuItem("Install oMLX App (recommended)",
+                                              callback=self._on_install_omlx_app))
                 if self._omlx.can_install_via_pip():
-                    setup_menu.add(rumps.MenuItem(
-                        "Advanced: Install via pip",
-                        callback=self._on_install_omlx_pip
-                    ))
-
-        if status.server_running and not status.model_ready:
-            # Server running but model not downloaded
+                    setup_menu.add(rumps.MenuItem("Advanced: Install via pip",
+                                                  callback=self._on_install_omlx_pip))
+        elif not status.model_ready:
             if status.model_downloading:
                 pct = int(status.model_progress * 100)
                 setup_menu.add(rumps.MenuItem(f"Downloading model… {pct}%"))
             else:
-                setup_menu.add(rumps.MenuItem(
-                    "Download Default Model",
-                    callback=self._on_download_model
-                ))
-
+                setup_menu.add(rumps.MenuItem("Download Default Model",
+                                              callback=self._on_download_model))
+        else:
+            setup_menu.add(rumps.MenuItem("Refresh Status",
+                                          callback=self._on_refresh_status))
         return setup_menu
 
-    def _check_omlx_setup(self) -> None:
-        """Background thread: check oMLX status and update UI."""
-        status = self._omlx.detect()
+    def _make_model_menu(self, title: str, config_key: str,
+                         models: list[dict]) -> rumps.MenuItem:
+        """Radio list of models for one config key; falls back to a file
+        editor entry when the model list can't be fetched."""
+        menu = rumps.MenuItem(title)
+        current = config.get(config_key)
+        if not models:
+            menu.add(rumps.MenuItem("Edit…",
+                                    callback=self._make_edit(config.ITEMS[config_key])))
+            return menu
+        for model in models:
+            model_id = model.get("id", "")
+            size = model.get("estimated_size_formatted", "")
+            label = f"{model_id} ({size})" if size else model_id
+            item = rumps.MenuItem(label,
+                                  callback=self._make_model_selector(config_key, model_id))
+            item.state = 1 if model_id == current else 0
+            menu.add(item)
+        return menu
 
+    def _build_models_menu(self) -> rumps.MenuItem:
+        # One admin-API fetch serves both submenus.
+        audio, cleanup = config.get_model_lists()
+        menu = rumps.MenuItem("Models")
+        menu.add(self._make_model_menu("Transcribe Model", "transcribe_model", audio))
+        menu.add(self._make_model_menu("Cleanup Model", "cleanup_model", cleanup))
+        return menu
+
+    def _build_text_menu(self) -> rumps.MenuItem:
+        menu = rumps.MenuItem("Text Processing")
+        for key in ["cleanup_prompt", "vocabulary", "personal_info"]:
+            item = config.ITEMS[key]
+            menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
+                                    callback=self._make_edit(item)))
+            if item.default and config.is_custom(key):
+                menu.add(rumps.MenuItem(f"Reset {item.menu_label}",
+                                        callback=self._make_reset(item)))
+        return menu
+
+    def _build_advanced_menu(self) -> rumps.MenuItem:
+        menu = rumps.MenuItem("Advanced")
+        toggle = rumps.MenuItem("Capture App Context",
+                                callback=self._on_toggle_context)
+        toggle.state = 1 if config.context_enabled() else 0
+        menu.add(toggle)
+        menu.add(rumps.MenuItem("Edit API Key…",
+                                callback=self._make_edit(config.ITEMS["api_key"])))
+        return menu
+
+    # --- oMLX setup flow -----------------------------------------------------
+
+    def _initial_setup_check(self) -> None:
+        """First-run detection (background). Menu was built before detect(),
+        so rebuild after to show the real state."""
+        status = self._omlx.detect()
         if status.server_running and status.model_ready:
-            # All good - set idle
             self.set_idle()
         elif not status.server_running and status.cli_available:
-            # CLI exists but server not running - try to start
-            self.set_status(SETUP[0], "Starting oMLX server…")
-            if self._omlx.ensure_server(on_status=lambda msg: self.set_status(SETUP[0], msg)):
-                # Server started - check for model
-                if not status.model_ready:
-                    self.set_status(SETUP[0], "Downloading model…")
-                    self._omlx.ensure_model(on_status=lambda msg: self.set_status(SETUP[0], msg))
-                self.set_idle()
+            # _run_setup_flow rebuilds the menu itself on success
+            self._run_setup_flow(rebuild=False)
         else:
-            # Need user intervention
             self.set_status(SETUP[0], status.message)
+        self._rebuild_menu()
+
+    def _on_refresh_status(self, _sender) -> None:
+        threading.Thread(target=self._initial_setup_check, daemon=True).start()
+
+    def _run_setup_flow(self, rebuild: bool = True) -> None:
+        """Shared background flow: ensure server → ensure model → idle.
+        Safe to call from any thread."""
+        status_cb = lambda msg: self.set_status(SETUP[0], msg)
+        if not self._omlx.ensure_server(on_status=status_cb):
+            self.set_status(ERROR[0], self._omlx.status.message)
+            if rebuild:
+                self._rebuild_menu()
+            return
+        if not self._omlx.status.model_ready:
+            if not self._omlx.ensure_model(on_status=status_cb):
+                self.set_status(ERROR[0], self._omlx.status.message)
+                if rebuild:
+                    self._rebuild_menu()
+                return
+        self.set_idle()
+        if rebuild:
+            self._rebuild_menu()
 
     def _on_start_omlx(self, _sender) -> None:
-        """Start the oMLX server."""
-        self.set_status(SETUP[0], "Starting oMLX server…")
+        threading.Thread(target=self._run_setup_flow, daemon=True).start()
 
-        def start():
-            if self._omlx.ensure_server(on_status=lambda msg: self.set_status(SETUP[0], msg)):
-                # Check for model
-                if not self._omlx.status.model_ready:
-                    self.set_status(SETUP[0], "Downloading model…")
-                    self._omlx.ensure_model(on_status=lambda msg: self.set_status(SETUP[0], msg))
-                self.set_idle()
-                self._rebuild_menu()
-
-        threading.Thread(target=start, daemon=True).start()
+    def _on_download_model(self, _sender) -> None:
+        threading.Thread(target=self._run_setup_flow, daemon=True).start()
 
     def _on_install_omlx_app(self, _sender) -> None:
-        """Open oMLX download page in browser."""
-        url = self._omlx.get_install_url()
-        subprocess.run(["open", url], check=False)
+        subprocess.run(["open", self._omlx.get_install_url()], check=False)
         self.set_status(SETUP[0], "Download oMLX, then restart Wispy")
 
     def _on_install_omlx_pip(self, _sender) -> None:
-        """Install oMLX via pip into a dedicated venv."""
-        self.set_status(SETUP[0], "Installing oMLX via pip…")
-
         def install():
-            if self._omlx.install_via_pip(on_status=lambda msg: self.set_status(SETUP[0], msg)):
-                # Check for model
-                if not self._omlx.status.model_ready:
-                    self.set_status(SETUP[0], "Downloading model…")
-                    self._omlx.ensure_model(on_status=lambda msg: self.set_status(SETUP[0], msg))
-                self.set_idle()
-                self._rebuild_menu()
-
+            status_cb = lambda msg: self.set_status(SETUP[0], msg)
+            if self._omlx.install_via_pip(on_status=status_cb):
+                self._run_setup_flow()
+            else:
+                self.set_status(ERROR[0], self._omlx.status.message)
         threading.Thread(target=install, daemon=True).start()
 
-    def _on_download_model(self, _sender) -> None:
-        """Download the default model."""
-        self.set_status(SETUP[0], "Downloading model…")
-
-        def download():
-            if self._omlx.ensure_model(on_status=lambda msg: self.set_status(SETUP[0], msg)):
-                self.set_idle()
-                self._rebuild_menu()
-
-        threading.Thread(target=download, daemon=True).start()
+    # --- Menu callbacks ----------------------------------------------------
 
     def _on_toggle_context(self, sender) -> None:
         """Toggle AX context capture; reflect the new state as a checkmark."""
@@ -255,10 +224,9 @@ class WispyMenuBar(rumps.App):
         def callback(_sender) -> None:
             if not config.is_custom(item.key):
                 return
-            # Reset immediately without alert (rumps.alert hangs LSUIElement apps)
             config.reset(item.key)
-            # Update status to show reset happened (use ERROR icon to be visible)
-            self.set_status(ERROR[0], f"{item.menu_label} reset — click 'Reload Configs' to update menu")
+            self.set_status(ERROR[0],
+                            f"{item.menu_label} reset — click 'Reload Configs' to update menu")
         return callback
 
     def _make_model_selector(self, config_key: str, model_name: str):
@@ -270,23 +238,21 @@ class WispyMenuBar(rumps.App):
         config.reveal_config_dir()
 
     def _on_reload_configs(self, _sender) -> None:
-        """Manually reload configs and rebuild menu."""
         self._rebuild_menu()
-        # Note: _rebuild_menu() already sets status to IDLE
 
     def _on_open_omlx(self, _sender) -> None:
         subprocess.run(["open", omlx_api.base_url()], check=False)
 
     def _rebuild_menu(self) -> None:
-        """Rebuild the menu to reflect current config state (e.g., show/hide reset buttons)."""
+        """Rebuild the menu (e.g. after config edits or oMLX state changes).
+        The status line is re-derived from current state, not forced to idle."""
         print("[ui] Rebuilding menu...", file=sys.stderr, flush=True)
-        # Clear the existing menu first
         self.menu.clear()
-        # Rebuild
         self._build_menu()
-        # Set status to idle (the _tick timer will apply it on next cycle)
-        self._pending = IDLE
-        print(f"[ui] Set pending to idle", file=sys.stderr, flush=True)
+        # If everything is actually ready, land on idle.
+        status = self._omlx.status
+        if status.server_running and status.model_ready:
+            self._pending = IDLE
 
     # --- Status API (callable from any thread) ----------------------------
 
