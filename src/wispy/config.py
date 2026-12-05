@@ -27,8 +27,6 @@ class Item:
     filename: str            # file name under CONFIG_DIR
     default: str             # value when the file is absent/empty
     menu_label: str          # "Edit <label>…" menu entry
-    editor_hint: str = ""    # shown in the edit window
-    secret: bool = False     # confirm before editing (API keys)
 
 
 ITEMS: dict[str, Item] = {}
@@ -78,22 +76,15 @@ DEFAULT_PERSONAL_INFO = """# Labeled lines about you, injected into every transc
 
 _ITEMS = (
     Item("cleanup_prompt", "cleanup_prompt.txt", DEFAULT_CLEANUP_PROMPT,
-         "Cleanup Prompt",
-         editor_hint="Prompt for the text cleanup pass after transcription."),
-    Item("vocabulary", "vocabulary.txt", DEFAULT_VOCABULARY, "Vocabulary",
-         editor_hint="One term per line. Lines starting with # are ignored."),
+         "Cleanup Prompt"),
+    Item("vocabulary", "vocabulary.txt", DEFAULT_VOCABULARY, "Vocabulary"),
     Item("personal_info", "personal_info.txt", DEFAULT_PERSONAL_INFO,
-         "Personal Info",
-         editor_hint="Labeled lines about you (Name:, Email:, etc.)."),
+         "Personal Info"),
     Item("transcribe_model", "transcribe_model.txt", DEFAULT_TRANSCRIBE_MODEL,
-         "Transcribe Model",
-         editor_hint="oMLX model id for audio transcription."),
+         "Transcribe Model"),
     Item("cleanup_model", "cleanup_model.txt", DEFAULT_CLEANUP_MODEL,
-         "Cleanup Model",
-         editor_hint="oMLX model id for the cleanup pass."),
-    Item("api_key", "omlx_api_key.txt", "", "oMLX API Key",
-         editor_hint="API key for the oMLX server. Stored unencrypted.",
-         secret=True),
+         "Cleanup Model"),
+    Item("api_key", "omlx_api_key.txt", "", "oMLX API Key"),
 )
 ITEMS.update({item.key: item for item in _ITEMS})
 
@@ -212,33 +203,6 @@ def get_omlx_models_admin() -> list[dict]:
             return data.get("models", [])
     except Exception:
         return []
-
-
-def get_omlx_models_by_type() -> dict[str, list[str]]:
-    """Fetch available models grouped by type (audio_stt, vlm, llm, etc.)."""
-    import urllib.request
-    import json
-    
-    api_key = get_api_key()
-    if not api_key:
-        return {}
-    
-    try:
-        req = urllib.request.Request(
-            "http://localhost:8000/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"}
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode())
-            models = data.get("data", [])
-            
-            by_type: dict[str, list[str]] = {}
-            for m in models:
-                model_type = m.get("model_type", "unknown")
-                by_type.setdefault(model_type, []).append(m["id"])
-            return by_type
-    except Exception:
-        return {}
 
 
 def get_audio_capable_models() -> list[dict]:

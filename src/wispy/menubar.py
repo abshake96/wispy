@@ -247,8 +247,7 @@ class WispyMenuBar(rumps.App):
 
     def _make_edit(self, item: config.Item):
         def callback(_sender) -> None:
-            # Note: rumps.alert hangs LSUIElement apps, so we skip the confirmation
-            # for secret items and just open the editor directly
+            # No confirmation dialogs: rumps.alert hangs LSUIElement apps.
             config.open_in_editor(item.key)
         return callback
 
@@ -313,5 +312,6 @@ class WispyMenuBar(rumps.App):
         self.set_status(*TRANSCRIBING)
 
     def set_error(self, message: str) -> None:
+        # No rumps.notification: it needs a bundled .app with a stable
+        # CFBundleIdentifier and silently fails for LSUIElement dev runs.
         self.set_status(ERROR[0], f"Error: {message}")
-        rumps.notification("Wispy", "Dictation error", message[:200])

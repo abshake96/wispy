@@ -186,7 +186,7 @@ class OmlxManager:
             return False
 
         try:
-            # Try `omlx start` first (delegates to .app if available)
+            # `omlx start` delegates to the oMLX .app when present
             proc = subprocess.run(
                 [cli, "start", "--timeout", str(SERVER_TIMEOUT)],
                 capture_output=True, text=True, timeout=SERVER_TIMEOUT + 5
@@ -197,9 +197,6 @@ class OmlxManager:
         except (subprocess.TimeoutExpired, OSError):
             pass
 
-        # Fallback: try `omlx serve --headless`
-        # This is more complex and requires model-dir management
-        # For now, just report failure
         self._status.message = "Failed to start oMLX server"
         return False
 
