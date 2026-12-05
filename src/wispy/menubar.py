@@ -41,53 +41,49 @@ class WispyMenuBar(rumps.App):
         status_item = rumps.MenuItem("Initializing…")
         self._status_item = status_item
         
-        menu = [status_item, None]
-        
-        # Models section
-        header = rumps.MenuItem("Models")
-        header._menuitem.setEnabled_(False)
-        menu.append(header)
+        # Models submenu
+        models_menu = rumps.MenuItem("Models")
         for key in ["transcribe_model", "cleanup_model"]:
             item = config.ITEMS[key]
-            menu.append(rumps.MenuItem(f"  Edit {item.menu_label}…",
-                                       callback=self._make_edit(item)))
+            models_menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
+                                          callback=self._make_edit(item)))
             if item.default:
-                menu.append(rumps.MenuItem("    Reset",
-                                          callback=self._make_reset(item)))
+                models_menu.add(rumps.MenuItem("Reset to Default",
+                                              callback=self._make_reset(item)))
         
-        menu.append(None)  # separator
-        
-        # Text processing section
-        header = rumps.MenuItem("Text Processing")
-        header._menuitem.setEnabled_(False)
-        menu.append(header)
+        # Text Processing submenu
+        text_menu = rumps.MenuItem("Text Processing")
         for key in ["cleanup_prompt", "vocabulary", "personal_info"]:
             item = config.ITEMS[key]
-            menu.append(rumps.MenuItem(f"  Edit {item.menu_label}…",
-                                       callback=self._make_edit(item)))
+            text_menu.add(rumps.MenuItem(f"Edit {item.menu_label}…",
+                                        callback=self._make_edit(item)))
             if item.default:
-                menu.append(rumps.MenuItem("    Reset",
-                                          callback=self._make_reset(item)))
+                text_menu.add(rumps.MenuItem("Reset to Default",
+                                            callback=self._make_reset(item)))
         
-        menu.append(None)  # separator
+        # Advanced submenu
+        advanced_menu = rumps.MenuItem("Advanced")
+        advanced_menu.add(rumps.MenuItem("Capture App Context",
+                                        callback=self._on_toggle_context))
+        advanced_menu.add(rumps.MenuItem("Edit API Key…",
+                                        callback=self._make_edit(config.ITEMS["api_key"])))
         
-        # Advanced section
-        header = rumps.MenuItem("Advanced")
-        header._menuitem.setEnabled_(False)
-        menu.append(header)
-        menu.append(rumps.MenuItem("  Capture App Context", callback=self._on_toggle_context))
-        menu.append(rumps.MenuItem("  Edit API Key…", callback=self._make_edit(config.ITEMS["api_key"])))
-        
-        menu.append(None)  # separator
-        
-        # Utility section
-        menu.append(rumps.MenuItem("Show Config Files…", callback=self._on_reveal))
-        menu.append(rumps.MenuItem("Open oMLX…", callback=self._on_open_omlx))
+        # Build the main menu
+        menu = [
+            status_item,
+            None,  # separator
+            models_menu,
+            text_menu,
+            advanced_menu,
+            None,  # separator
+            rumps.MenuItem("Show Config Files…", callback=self._on_reveal),
+            rumps.MenuItem("Open oMLX…", callback=self._on_open_omlx),
+        ]
         
         self.menu = menu
-        # Find the context toggle item (it's indented under Advanced)
-        for item in menu:
-            if isinstance(item, rumps.MenuItem) and "Capture App Context" in item.title:
+        # Set the checkmark state for the context toggle
+        for key, item in advanced_menu.items():
+            if "Capture App Context" in item.title:
                 item.state = 1 if config.context_enabled() else 0
                 break
 
