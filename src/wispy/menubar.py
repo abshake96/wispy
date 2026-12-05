@@ -47,37 +47,33 @@ class WispyMenuBar(rumps.App):
         # Fetch available models from oMLX
         available_models = config.get_omlx_models()
         
-        # Transcribe model selector
-        transcribe_label = rumps.MenuItem("Transcribe Model")
-        transcribe_label._menuitem.setEnabled_(False)  # Make it a header
-        models_menu.add(transcribe_label)
-        
+        # Transcribe model submenu
+        transcribe_menu = rumps.MenuItem("Transcribe Model")
         current_transcribe = config.get("transcribe_model")
         if available_models:
             for model in available_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("transcribe_model", model))
                 item.state = 1 if model == current_transcribe else 0
-                models_menu.add(item)
+                transcribe_menu.add(item)
         else:
             # Fallback to text editor if can't fetch models
-            models_menu.add(rumps.MenuItem("Edit Transcribe Model…",
-                                          callback=self._make_edit(config.ITEMS["transcribe_model"])))
+            transcribe_menu.add(rumps.MenuItem("Edit…",
+                                              callback=self._make_edit(config.ITEMS["transcribe_model"])))
+        models_menu.add(transcribe_menu)
         
-        # Cleanup model selector
-        cleanup_label = rumps.MenuItem("Cleanup Model")
-        cleanup_label._menuitem.setEnabled_(False)  # Make it a header
-        models_menu.add(cleanup_label)
-        
+        # Cleanup model submenu
+        cleanup_menu = rumps.MenuItem("Cleanup Model")
         current_cleanup = config.get("cleanup_model")
         if available_models:
             for model in available_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("cleanup_model", model))
                 item.state = 1 if model == current_cleanup else 0
-                models_menu.add(item)
+                cleanup_menu.add(item)
         else:
             # Fallback to text editor if can't fetch models
-            models_menu.add(rumps.MenuItem("Edit Cleanup Model…",
-                                          callback=self._make_edit(config.ITEMS["cleanup_model"])))
+            cleanup_menu.add(rumps.MenuItem("Edit…",
+                                           callback=self._make_edit(config.ITEMS["cleanup_model"])))
+        models_menu.add(cleanup_menu)
         
         # Text Processing submenu
         text_menu = rumps.MenuItem("Text Processing")
