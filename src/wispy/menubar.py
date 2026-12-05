@@ -161,11 +161,12 @@ class WispyMenuBar(rumps.App):
     
     def _rebuild_menu(self) -> None:
         """Rebuild the menu to reflect current config state (e.g., show/hide reset buttons)."""
-        # Save current state
-        old_menu = self.menu
+        # Clear the existing menu first
+        self.menu.clear()
         # Rebuild
         self._build_menu()
-        # The menu is now updated with current is_custom() states
+        # Reset status to idle
+        self.set_idle()
 
     # --- Status API (callable from any thread) ----------------------------
 
