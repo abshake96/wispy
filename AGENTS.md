@@ -15,16 +15,19 @@ src/wispy/
 ├── main.py          # wispy-app entry: pynput PTT hotkey, worker thread, paste-at-cursor
 ├── cli.py           # wispy CLI entry: record / transcribe subcommands
 ├── pipeline.py      # OmlxClient + build_transcribe_prompt + transcribe_and_cleanup (two passes)
+├── omlx_api.py      # THE oMLX HTTP layer: base_url (env OMLX_BASE_URL), api key, ping, admin models
+├── omlx_manager.py  # oMLX server detection/startup, default-model download via admin API
 ├── recorder.py      # Recorder class: sounddevice mic capture (shared by CLI and app)
 ├── menubar.py       # rumps menu-bar UI, oMLX setup section, status icon state machine
-├── omlx_manager.py  # oMLX server detection/startup, model download via admin API
-├── config.py        # Item registry: plain-text config files + defaults + oMLX model lists
+├── config.py        # Item registry: plain-text config files + defaults + model-list filtering
 ├── context.py       # macOS Accessibility capture (focused app/field) → prompt block
-├── recorder.py, paths.py, ...
+├── paths.py         # config/log locations, dev vs bundled
 tools/
 └── ax_probe.py      # CLI to dump AX attributes of the focused element (context debugging)
 evals/
 └── run_evals.py     # cleanup-prompt evaluation suite (14 cases)
+tests/
+└── test_*.py        # unit tests (pytest; no server/network needed — HTTP is mocked)
 ```
 
 ### Key runtime dependencies
@@ -56,8 +59,13 @@ Test audio files used during development: `/tmp/ctx.wav` (keyword biasing), `/tm
 ## Testing Instructions
 
 ```bash
-uv run python -m evals.run_evals    # cleanup-prompt eval suite (must be 14/14)
+uv run pytest                        # unit tests (fast; no server/network needed)
+uv run python -m evals.run_evals     # cleanup-prompt eval suite (must be 14/14; needs oMLX)
 ```
+
+**Run `uv run pytest` after every change**; run evals after any change to the cleanup
+prompt or cleanup model. Add/update unit tests for code you change. New oMLX-facing
+logic goes in `omlx_api.py` (mocked-HTTP tests in `tests/test_omlx_api.py`).
 
 **Critical rules for evals:**
 
@@ -69,8 +77,9 @@ uv run python -m evals.run_evals    # cleanup-prompt eval suite (must be 14/14)
 Smoke checks before committing:
 
 ```bash
-uv run python -c "from wispy import main, cli, menubar, config, pipeline, context, omlx_manager; print('ok')"
-uv run wispy --no-clipboard transcribe /tmp/ctx.wav    # end-to-end
+uv run pytest -q                                            # all unit tests
+uv run wispy --no-clipboard transcribe /tmp/ctx.wav          # end-to-end
+uv run wispy-app                                             # boots to Ready
 ```
 
 ## Code Style
@@ -89,7 +98,8 @@ These cost significant debugging time; each is a known macOS/rumps pitfall:
 3. **Rebuilding the menu inside a menu callback hangs the UI.** `_rebuild_menu()` is only safe from the "Reload Configs" / background threads, never directly from a menu item's callback.
 4. **Menu rebuilds must `self.menu.clear()` first** or items duplicate.
 5. **Status icon updates go through `_pending` + the 0.2s `_tick` timer** (thread-safety with rumps). The last `set_status` call wins — don't set a status after `_rebuild_menu()` (it resets to idle).
-6. **oMLX requires auth even on `/v1/models`** — treat HTTP 401 as "server is running" (`omlx_manager._ping_server`).
+6. **oMLX requires auth even on `/v1/models`** — `omlx_api.ping()` returns `up_unauthorized` on 401, which counts as "server running".
+7. **`OMLX_BASE_URL` is honored everywhere** via `omlx_api.base_url()` — never hardcode `localhost:8000` in a new call site.
 7. **Gemma 4 audio input caps at ~30s** clips (25 tokens/sec). `MAX_SECONDS = 30` in main.py.
 8. **Context injection is split**: transcription pass gets the *light* block (no nearby field text — it's noise and measurably degraded output), cleanup pass gets the full block. Don't unify them.
 9. **Terminal AX values are screen buffers, not documents** — cursor range is fake `(0,0)`; terminals get the whole cleaned screen instead of cursor slicing.
@@ -97,8 +107,12 @@ These cost significant debugging time; each is a known macOS/rumps pitfall:
 
 ## oMLX Integration
 
-- Model lists are fetched live from oMLX's admin API (`/admin/api/models`) with sizes; filtered by capability (`model_type` + name patterns: only `audio_stt` and Gemma 4 `vlm` models take audio; DFlash2 models excluded — they're draft models, not standalone).
-- Model selection: radio items in Models → Transcribe/Cleanup Model submenus; writing to config files via `config.set()`.
+- All HTTP goes through `omlx_api.py`: `base_url()` (env `OMLX_BASE_URL`), `api_key()`
+  (env → Wispy config → `~/.omlx/settings.json`), `request()`, `ping()`, `admin_models()`.
+- Model lists: `config.get_model_lists()` does ONE admin-API fetch → (audio-capable,
+  cleanup-suitable). Filter rules: only `audio_stt` + Gemma 4 `vlm` models take audio
+  (Qwen/Inkling VLMs are text+image only); DFlash2 models excluded (draft models).
+- Default provisioning model: `omlx_manager.DEFAULT_MODEL_ID` = `config.DEFAULT_TRANSCRIBE_MODEL`.
 - oMLX is not a Python dependency of wispy. Install paths: .app from omlx.ai (recommended), or pip from git into an isolated venv (see `omlx_manager.install_via_pip`). Never add `omlx` to pyproject dependencies.
 
 ## Gotchas
