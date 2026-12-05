@@ -46,13 +46,13 @@ class WispyMenuBar(rumps.App):
         
         # Fetch available models from oMLX, grouped by type
         models_by_type = config.get_omlx_models_by_type()
+        audio_models = config.get_audio_capable_models()
         
-        # Transcribe model submenu: audio_stt + vlm (models that can take audio)
+        # Transcribe model submenu: only models that actually support audio
         transcribe_menu = rumps.MenuItem("Transcribe Model")
         current_transcribe = config.get("transcribe_model")
-        transcribe_models = models_by_type.get("audio_stt", []) + models_by_type.get("vlm", [])
-        if transcribe_models:
-            for model in transcribe_models:
+        if audio_models:
+            for model in audio_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("transcribe_model", model))
                 item.state = 1 if model == current_transcribe else 0
                 transcribe_menu.add(item)

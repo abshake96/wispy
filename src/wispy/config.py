@@ -229,6 +229,27 @@ def get_omlx_models_by_type() -> dict[str, list[str]]:
         return {}
 
 
+def get_audio_capable_models() -> list[str]:
+    """Fetch models that support audio input.
+    
+    oMLX doesn't expose detailed audio capability, so we filter by known patterns:
+    - audio_stt models (Parakeet, etc.)
+    - Gemma 4 models (E2B, E4B, 26B, 31B) — the only VLMs with native audio support
+    
+    Other VLMs (Qwen, Inkling) support text+image but NOT audio.
+    """
+    by_type = get_omlx_models_by_type()
+    
+    # Dedicated ASR models
+    audio_models = by_type.get("audio_stt", [])
+    
+    # Gemma 4 VLMs (the only VLMs with audio support)
+    vlm_models = by_type.get("vlm", [])
+    audio_models.extend([m for m in vlm_models if "gemma-4" in m.lower()])
+    
+    return audio_models
+
+
 # --- Context injection -----------------------------------------------------
 
 
