@@ -257,14 +257,14 @@ def get_audio_capable_models() -> list[str]:
 
 
 def _is_speculative_variant(model_id: str) -> bool:
-    """Check if a model is a speculative decoding variant (MTP, DFlash, oQ).
+    """Check if a model is a speculative decoding variant that doesn't work.
     
-    These are optimization variants for faster inference, not separate models.
-    We want to show only the base models.
+    DFlash2 models are speculative decoding variants that don't work properly.
+    oQ (quantization) and MTP (Multi-Token Prediction) are valid models.
     """
     model_lower = model_id.lower()
-    # Check for common speculative decoding patterns
-    if '-mtp' in model_lower or 'dflash' in model_lower or '-oq' in model_lower:
+    # Only filter out DFlash2 variants
+    if 'dflash' in model_lower:
         return True
     return False
 
