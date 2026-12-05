@@ -138,10 +138,8 @@ class WispyMenuBar(rumps.App):
                 return
             # Reset immediately without alert (rumps.alert hangs LSUIElement apps)
             config.reset(item.key)
-            # Show notification instead
-            label = "Reset" if item.default else "Removed"
-            rumps.notification("Wispy", f"{item.menu_label} {label}",
-                             "Click 'Reload Configs' to update the menu.")
+            # Update status to show reset happened
+            self.set_status("⏳", f"{item.menu_label} reset — click 'Reload Configs' to update menu")
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
@@ -155,8 +153,8 @@ class WispyMenuBar(rumps.App):
     def _on_reload_configs(self, _sender) -> None:
         """Manually reload configs and rebuild menu."""
         self._rebuild_menu()
-        # Show a brief notification
-        rumps.notification("Wispy", "Configs Reloaded", "Menu updated with current config state.")
+        # Update status to show reload happened
+        self.set_status("⏳", "Configs reloaded")
 
     def _on_open_omlx(self, _sender) -> None:
         subprocess.run(["open", "http://localhost:8000"], check=False)
