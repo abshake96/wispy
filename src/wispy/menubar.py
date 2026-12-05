@@ -135,6 +135,14 @@ class WispyMenuBar(rumps.App):
                 ):
                     return
             config.open_in_editor(item.key)
+            # Rebuild menu after a delay to allow editor to save
+            # This will show/hide reset buttons based on is_custom()
+            import threading
+            import time
+            def rebuild_after_delay():
+                time.sleep(2)
+                self._rebuild_menu()
+            threading.Thread(target=rebuild_after_delay, daemon=True).start()
         return callback
 
     def _make_reset(self, item: config.Item):
@@ -145,19 +153,8 @@ class WispyMenuBar(rumps.App):
             if rumps.alert(title=f"{label} {item.menu_label}?",
                            message="This deletes your saved override file."):
                 config.reset(item.key)
-        return callback
-    
-    def _make_edit(self, item: config.Item):
-        def callback(_sender) -> None:
-            if item.secret:
-                if not rumps.alert(
-                    title="Edit API key?",
-                    message="This opens the key file in your text editor. "
-                            "The file is stored unencrypted in your home directory.",
-                    ok="Open", cancel="Cancel",
-                ):
-                    return
-            config.open_in_editor(item.key)
+                # Rebuild menu to hide reset button
+                self._rebuild_menu()
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
@@ -170,6 +167,14 @@ class WispyMenuBar(rumps.App):
 
     def _on_open_omlx(self, _sender) -> None:
         subprocess.run(["open", "http://localhost:8000"], check=False)
+    
+    def _rebuild_menu(self) -> None:
+        """Rebuild the menu to reflect current config state (e.g., show/hide reset buttons)."""
+        # Save current state
+        old_menu = self.menu
+        # Rebuild
+        self._build_menu()
+        # The menu is now updated with current is_custom() states
 
     # --- Status API (callable from any thread) ----------------------------
 
