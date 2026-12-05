@@ -146,8 +146,9 @@ class WispyMenuBar(rumps.App):
             if rumps.alert(title=f"{label} {item.menu_label}?",
                            message="This deletes your saved override file."):
                 config.reset(item.key)
-                # Rebuild menu to hide reset button
-                self._rebuild_menu()
+                # Show confirmation and hint to reload configs if needed
+                rumps.notification("Wispy", f"{item.menu_label} Reset", 
+                                 "Click 'Reload Configs' to update the menu.")
         return callback
     
     def _make_model_selector(self, config_key: str, model_name: str):
