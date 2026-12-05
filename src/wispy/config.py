@@ -237,6 +237,9 @@ def get_audio_capable_models() -> list[str]:
     - Gemma 4 models (E2B, E4B, 26B, 31B) — the only VLMs with native audio support
     
     Other VLMs (Qwen, Inkling) support text+image but NOT audio.
+    
+    Also filters out speculative decoding variants (MTP, DFlash, oQ) to show
+    only base models.
     """
     by_type = get_omlx_models_by_type()
     
@@ -247,7 +250,39 @@ def get_audio_capable_models() -> list[str]:
     vlm_models = by_type.get("vlm", [])
     audio_models.extend([m for m in vlm_models if "gemma-4" in m.lower()])
     
+    # Filter out speculative decoding variants
+    audio_models = [m for m in audio_models if not _is_speculative_variant(m)]
+    
     return audio_models
+
+
+def _is_speculative_variant(model_id: str) -> bool:
+    """Check if a model is a speculative decoding variant (MTP, DFlash, oQ).
+    
+    These are optimization variants for faster inference, not separate models.
+    We want to show only the base models.
+    """
+    model_lower = model_id.lower()
+    # Check for common speculative decoding patterns
+    if '-mtp' in model_lower or 'dflash' in model_lower or '-oq' in model_lower:
+        return True
+    return False
+
+
+def get_cleanup_models() -> list[str]:
+    """Fetch models suitable for text cleanup (LLMs + VLMs).
+    
+    Filters out speculative decoding variants to show only base models.
+    """
+    by_type = get_omlx_models_by_type()
+    
+    # LLMs + VLMs (text-capable)
+    models = by_type.get("llm", []) + by_type.get("vlm", [])
+    
+    # Filter out speculative decoding variants
+    models = [m for m in models if not _is_speculative_variant(m)]
+    
+    return models
 
 
 # --- Context injection -----------------------------------------------------

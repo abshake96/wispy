@@ -62,10 +62,10 @@ class WispyMenuBar(rumps.App):
                                               callback=self._make_edit(config.ITEMS["transcribe_model"])))
         models_menu.add(transcribe_menu)
         
-        # Cleanup model submenu: llm + vlm (text-capable models)
+        # Cleanup model submenu: llm + vlm (text-capable models, base only)
         cleanup_menu = rumps.MenuItem("Cleanup Model")
         current_cleanup = config.get("cleanup_model")
-        cleanup_models = models_by_type.get("llm", []) + models_by_type.get("vlm", [])
+        cleanup_models = config.get_cleanup_models()
         if cleanup_models:
             for model in cleanup_models:
                 item = rumps.MenuItem(model, callback=self._make_model_selector("cleanup_model", model))
