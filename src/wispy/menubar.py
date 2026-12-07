@@ -1,9 +1,12 @@
 """macOS menu-bar UI via rumps only — no raw AppKit.
 
-State changes (icon emoji + status line) come from listener/worker threads;
+State changes (skull icon + status line) come from listener/worker threads;
 a rumps timer on the main run loop applies them. Menu editors just open the
 plain-text config files in the default editor (see config.py) — no custom
 dialog code.
+
+Icons are thresholded white-on-transparent PNGs (tools/make_icons.py) loaded
+as template images, so macOS renders them correctly in light/dark menu bars.
 """
 
 from __future__ import annotations
@@ -11,23 +14,28 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import rumps
 
 from . import config, omlx_api, omlx_manager
 
-# Status icon states: (emoji title, status line). Emoji in the status-item
-# title avoid all NSImage/SF-Symbol plumbing; 🔴 is an unambiguous "live" cue.
-IDLE = ("🎤", "Ready — hold Right Option to dictate")
-RECORDING = ("🔴", "Recording…")
-TRANSCRIBING = ("⏳", "Transcribing…")
-ERROR = ("⚠️", "Error — see last status")
-SETUP = ("🔧", "Setup required")
+ICON_DIR = Path(__file__).parent / "icons"
+
+# Status states: (skull-icon name under icons/, status line). Every state is
+# the same skull, distinguished by shape: plain / +dot / forehead dots /
+# X eyes / carved "!".
+IDLE = ("idle", "Ready — hold Right Option to dictate")
+RECORDING = ("recording", "Recording…")
+TRANSCRIBING = ("transcribing", "Transcribing…")
+ERROR = ("error", "Error — see last status")
+SETUP = ("setup", "Setup required")
 
 
 class WispyMenuBar(rumps.App):
     def __init__(self) -> None:
-        super().__init__(name="Wispy", title=SETUP[0], quit_button="Quit")
+        super().__init__(name="Wispy", title="", icon=str(ICON_DIR / "idle.png"),
+                         template=True, quit_button="Quit")
         self._omlx = omlx_manager.OmlxManager()
 
         # Thread → main-thread handoff: workers only assign these attributes
@@ -262,8 +270,8 @@ class WispyMenuBar(rumps.App):
     @rumps.timer(0.2)
     def _tick(self, _sender) -> None:
         if self._pending is not None and self._pending != self._applied:
-            icon, message = self._pending
-            self.title = icon
+            icon_key, message = self._pending
+            self.icon = str(ICON_DIR / f"{icon_key}.png")
             self._status_item.title = message
             self._applied = self._pending
             print(f"[ui] {message}", file=sys.stderr, flush=True)

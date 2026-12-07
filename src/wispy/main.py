@@ -156,7 +156,7 @@ def _worker() -> None:
                 context_block=config.get_context_block(),
                 app_context_short=context.format_block(ctx, include_nearby_text=False),
                 app_context_block=context.format_block(ctx),
-                on_status=lambda msg: _menubar.set_status("⏳", msg),
+                on_status=lambda msg: _menubar.set_status("transcribing", msg),
             )
             print(f"[pipe] raw: {raw!r}", flush=True)
             _paste_at_cursor(final)

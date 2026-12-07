@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>wispy icon editor</title>
+<style>
+  :root { --bg:#1e1e2e; --panel:#2a2a3d; --fg:#e0e0e8; --accent:#89b4fa; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font: 13px/1.4 -apple-system, sans-serif;
+         display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 16px; background: var(--panel); display: flex; gap: 12px;
+           align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin-right: 8px; }
+  button, select { background: var(--panel); color: var(--fg); border: 1px solid #444;
+                   border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+  button:hover { border-color: var(--accent); }
+  button.active { background: var(--accent); color: #111; border-color: var(--accent); }
+  main { flex: 1; display: flex; gap: 16px; padding: 16px; overflow: auto; }
+  #grid-wrap { position: relative; }
+  canvas#grid { image-rendering: pixelated; border: 1px solid #444; border-radius: 4px;
+                cursor: crosshair; background: #fff; }
+  .side { display: flex; flex-direction: column; gap: 16px; min-width: 220px; }
+  .card { background: var(--panel); border-radius: 8px; padding: 12px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em;
+             color: #999; margin-bottom: 8px; }
+  .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
+  .swatch { width: 26px; height: 26px; border-radius: 5px; cursor: pointer;
+            border: 2px solid transparent; }
+  .swatch.sel { border-color: var(--accent); }
+  .preview-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .preview-row canvas { image-rendering: pixelated; border-radius: 3px; }
+  .dark-preview { background: #333; }
+  textarea { width: 100%; height: 90px; background: #11111b; color: #a6e3a1;
+             border: 1px solid #444; border-radius: 6px; font: 11px monospace; padding: 6px; }
+  label { display: block; margin: 6px 0 2px; color: #999; font-size: 12px; }
+  input[type=range] { width: 100%; }
+  kbd { background:#111; border:1px solid #444; border-radius:3px; padding:0 4px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>wispy icon editor</h1>
+  <select id="size">
+    <option value="16">16×16</option>
+    <option value="24" selected>24×24</option>
+    <option value="32">32×32</option>
+  </select>
+  <button id="pen" class="active">✏️ Pen</button>
+  <button id="eraser">⌫ Eraser</button>
+  <button id="fill">🪣 Fill</button>
+  <button id="undo">↩️ Undo</button>
+  <button id="clear">🗑 Clear</button>
+  <span style="flex:1"></span>
+  <button id="export-png">⬇ PNG</button>
+  <button id="export-svg">⬇ SVG</button>
+  <button id="copy-svg">📋 Copy SVG</button>
+</header>
+<main>
+  <div id="grid-wrap"><canvas id="grid"></canvas></div>
+  <div class="side">
+    <div class="card">
+      <h2>Color</h2>
+      <div class="swatches" id="swatches"></div>
+      <label>Custom <input type="color" id="custom-color" value="#000000"></label>
+    </div>
+    <div class="card">
+      <h2>Menu bar previews</h2>
+      <div class="preview-row"><span>light:</span><canvas id="prev-light" width="0" height="0"></canvas></div>
+      <div class="preview-row dark-preview" style="padding:6px;border-radius:6px">
+        <span>dark:</span><canvas id="prev-dark"></canvas>
+      </div>
+    </div>
+    <div class="card">
+      <h2>SVG</h2>
+      <textarea id="svg-out" readonly></textarea>
+    </div>
+    <div class="card">
+      <h2>Tips</h2>
+      <div><kbd>click</kbd> draw · <kbd>right-click</kbd> erase ·
+      <kbd>drag</kbd> continues stroke</div>
+    </div>
+  </div>
+</main>
+<script>
+const COLORS = ["#000000", "#333333", "#666666", "#ffffff",
+                "#89b4fa", "#f38ba8", "#a6e3a1", "#fab387"];
+let N = 24;                 // grid size
+let cells = [];             // N*N, null or color string
+let color = "#000000";
+let tool = "pen";
+let history = [];
+let drawing = false;
+
+const grid = document.getElementById("grid");
+const gctx = grid.getContext("2d");
+const CELL = 24;            // display cell size
+
+function reset(newN) {
+  N = newN;
+  cells = new Array(N * N).fill(null);
+  history = [];
+  const px = N * CELL;
+  grid.width = grid.height = px;
+  render();
+}
+
+function snapshot() { history.push(cells.slice()); if (history.length > 100) history.shift(); }
+
+function render() {
+  gctx.clearRect(0, 0, grid.width, grid.height);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const c = cells[y * N + x];
+    if (c) { gctx.fillStyle = c; gctx.fillRect(x * CELL, y * CELL, CELL, CELL); }
+  }
+  // grid lines
+  gctx.strokeStyle = "#dddddd"; gctx.lineWidth = 1;
+  gctx.beginPath();
+  for (let i = 0; i <= N; i++) {
+    gctx.moveTo(i * CELL + .5, 0); gctx.lineTo(i * CELL + .5, N * CELL);
+    gctx.moveTo(0, i * CELL + .5); gctx.lineTo(N * CELL, i * CELL + .5);
+  }
+  gctx.stroke();
+  renderPreviews(); renderSVG();
+}
+
+function renderPreviews() {
+  for (const [id, bg] of [["prev-light", "#ffffff"], ["prev-dark", "#3a3a3a"]]) {
+    const cv = document.getElementById(id);
+    const s = 18; // ~menu bar size
+    cv.width = cv.height = s;
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, s, s);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const c = cells[y * N + x];
+      if (c) { ctx.fillStyle = c; ctx.fillRect(Math.floor(x * s / N), Math.floor(y * s / N),
+               Math.ceil(s / N), Math.ceil(s / N)); }
+    }
+  }
+}
+
+function renderSVG() {
+  let rects = "";
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const c = cells[y * N + x];
+    if (c) rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/>`;
+  }
+  // merge is overkill; single rects are fine at these sizes
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${N} ${N}" width="${N}" height="${N}">\n${rects}\n</svg>`;
+  document.getElementById("svg-out").value = svg;
+}
+
+function cellFromEvent(e) {
+  const r = grid.getBoundingClientRect();
+  const x = Math.floor((e.clientX - r.left) / CELL);
+  const y = Math.floor((e.clientY - r.top) / CELL);
+  if (x < 0 || y < 0 || x >= N || y >= N) return null;
+  return [x, y];
+}
+
+function paint(x, y) {
+  const i = y * N + x;
+  if (tool === "fill") { floodFill(x, y); return; }
+  const v = tool === "eraser" ? null : color;
+  if (cells[i] !== v) { cells[i] = v; render(); }
+}
+
+function floodFill(x, y) {
+  const target = cells[y * N + x], v = tool === "eraser" ? null : color;
+  if (target === v) return;
+  const stack = [[x, y]];
+  while (stack.length) {
+    const [cx, cy] = stack.pop();
+    if (cx < 0 || cy < 0 || cx >= N || cy >= N) continue;
+    if (cells[cy * N + cx] !== target) continue;
+    cells[cy * N + cx] = v;
+    stack.push([cx+1,cy],[cx-1,cy],[cx,cy+1],[cx,cy-1]);
+  }
+  render();
+}
+
+grid.addEventListener("mousedown", e => {
+  e.preventDefault();
+  const c = cellFromEvent(e); if (!c) return;
+  snapshot();
+  drawing = true;
+  const wasTool = tool;
+  if (e.button === 2) tool = "eraser";
+  paint(...c);
+  tool = wasTool;
+});
+window.addEventListener("mouseup", () => drawing = false);
+grid.addEventListener("mousemove", e => {
+  if (!drawing || tool === "fill") return;
+  const c = cellFromEvent(e); if (!c) return;
+  const wasTool = tool;
+  if (e.buttons === 2) tool = "eraser";
+  paint(...c);
+  tool = wasTool;
+});
+grid.addEventListener("contextmenu", e => e.preventDefault());
+
+// toolbar
+function setTool(t) {
+  tool = t;
+  for (const id of ["pen", "eraser", "fill"])
+    document.getElementById(id).classList.toggle("active", id === t);
+}
+document.getElementById("pen").onclick = () => setTool("pen");
+document.getElementById("eraser").onclick = () => setTool("eraser");
+document.getElementById("fill").onclick = () => setTool("fill");
+document.getElementById("undo").onclick = () => {
+  if (history.length) { cells = history.pop(); render(); }
+};
+document.getElementById("clear").onclick = () => {
+  snapshot(); cells.fill(null); render();
+};
+document.getElementById("size").onchange = e => reset(+e.target.value);
+
+// swatches
+const sw = document.getElementById("swatches");
+for (const c of COLORS) {
+  const d = document.createElement("div");
+  d.className = "swatch" + (c === color ? " sel" : "");
+  d.style.background = c;
+  d.onclick = () => {
+    color = c; setTool("pen");
+    document.querySelectorAll(".swatch").forEach(s => s.classList.remove("sel"));
+    d.classList.add("sel");
+  };
+  sw.appendChild(d);
+}
+document.getElementById("custom-color").oninput = e => { color = e.target.value; setTool("pen"); };
+
+// export
+function download(name, blob) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  URL.revokeObjectURL(a.href);
+}
+document.getElementById("export-svg").onclick = () =>
+  download("wispy-icon.svg", new Blob([document.getElementById("svg-out").value],
+                                      {type: "image/svg+xml"}));
+document.getElementById("export-png").onclick = () => {
+  // export at 2x for retina menu bar
+  const s = N * 2;
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = s;
+  const ctx = cv.getContext("2d");
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const c = cells[y * N + x];
+    if (c) { ctx.fillStyle = c; ctx.fillRect(x * 2, y * 2, 2, 2); }
+  }
+  cv.toBlob(b => download("wispy-icon@2x.png", b));
+};
+document.getElementById("copy-svg").onclick = async () => {
+  await navigator.clipboard.writeText(document.getElementById("svg-out").value);
+  const b = document.getElementById("copy-svg");
+  b.textContent = "✅ Copied"; setTimeout(() => b.textContent = "📋 Copy SVG", 1200);
+};
+
+reset(24);
+</script>
+</body>
+</html>

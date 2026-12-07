@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- wispy: a rising wisp of speech — one continuous stroke, template-friendly -->
+  <g fill="none" stroke="#000" stroke-width="2" stroke-linecap="round">
+    <!-- main wisp: S-curve rising to a curl -->
+    <path d="M 12 21 C 8 18, 16 15, 12 12 C 8 9, 14 7, 13 4.5 C 12.5 3, 10.5 3, 10.5 4.5"/>
+    <!-- voice baseline: three waveform bars -->
+    <path d="M 5 21 L 5 19" stroke-width="2"/>
+    <path d="M 12 21 L 12 20" stroke-width="2" opacity="0"/>
+    <path d="M 19 21 L 19 19" stroke-width="2"/>
+  </g>
+</svg>

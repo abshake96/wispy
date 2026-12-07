@@ -30,7 +30,10 @@ API key resolution order: `$OMLX_API_KEY` → menu-editable config file →
 uv run wispy-app
 ```
 
-- 🎤 idle · 🔴 recording · ⏳ transcribing/cleaning · 🔧 setup required · ⚠️ error
+- Menu-bar icon: a thresholded white skull (template image — auto-inverts
+  for dark mode), with per-state variants: plain (idle), +dot (recording),
+  forehead dots (transcribing), X eyes (error), carved "!" (setup).
+  Regenerate with `uv run python tools/make_icons.py`.
 - Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped
