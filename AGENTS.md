@@ -27,7 +27,9 @@ tools/
 evals/
 └── run_evals.py     # cleanup-prompt evaluation suite (14 cases)
 tests/
-└── test_*.py        # unit tests (pytest; no server/network needed — HTTP is mocked)
+├── test_*.py            # unit tests (pytest; HTTP mocked, no server needed)
+└── test_menubar_callbacks.py  # headless rumps menu tests (macOS-only; skips
+                         # server-dependent cases when oMLX is unreachable)
 ```
 
 ### Key runtime dependencies
@@ -97,13 +99,13 @@ These cost significant debugging time; each is a known macOS/rumps pitfall:
 2. **`rumps.notification()` needs a bundled .app** (CFBundleIdentifier in Info.plist). Fails in dev. Prefer status updates.
 3. **Rebuilding the menu inside a menu callback hangs the UI.** `_rebuild_menu()` is only safe from the "Reload Configs" / background threads, never directly from a menu item's callback.
 4. **Menu rebuilds must `self.menu.clear()` first** or items duplicate.
-5. **Status icon updates go through `_pending` + the 0.2s `_tick` timer** (thread-safety with rumps). The last `set_status` call wins — don't set a status after `_rebuild_menu()` (it resets to idle).
+5. **Status icon updates go through `_pending` + the 0.2s `_tick` timer** (thread-safety with rumps). The last `set_status` call wins. `_rebuild_menu()` re-derives the status from oMLX state (it no longer forces idle — that caused a lying "Ready" icon during incomplete setup); don't fight it with a `set_status` right after.
 6. **oMLX requires auth even on `/v1/models`** — `omlx_api.ping()` returns `up_unauthorized` on 401, which counts as "server running".
 7. **`OMLX_BASE_URL` is honored everywhere** via `omlx_api.base_url()` — never hardcode `localhost:8000` in a new call site.
-7. **Gemma 4 audio input caps at ~30s** clips (25 tokens/sec). `MAX_SECONDS = 30` in main.py.
-8. **Context injection is split**: transcription pass gets the *light* block (no nearby field text — it's noise and measurably degraded output), cleanup pass gets the full block. Don't unify them.
-9. **Terminal AX values are screen buffers, not documents** — cursor range is fake `(0,0)`; terminals get the whole cleaned screen instead of cursor slicing.
-10. **App-level semantic hints beat AX roles**: Electron apps report generic `AXWebArea`; `_APP_FIELD_HINTS` in `context.py` maps bundle IDs to semantic descriptions. VS Code exposes no editor text via AX at all — window title (filename) is the signal.
+8. **Gemma 4 audio input caps at ~30s** clips (25 tokens/sec). `MAX_SECONDS = 30` in main.py.
+9. **Context injection is split**: transcription pass gets the *light* block (no nearby field text — it's noise and measurably degraded output), cleanup pass gets the full block. Don't unify them.
+10. **Terminal AX values are screen buffers, not documents** — cursor range is fake `(0,0)`; terminals get the whole cleaned screen instead of cursor slicing.
+11. **App-level semantic hints beat AX roles**: Electron apps report generic `AXWebArea`; `_APP_FIELD_HINTS` in `context.py` maps bundle IDs to semantic descriptions. VS Code exposes no editor text via AX at all — window title (filename) is the signal.
 
 ## oMLX Integration
 
