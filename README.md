@@ -17,9 +17,12 @@ personal info are injected into both passes for exact spelling.
 uv sync
 ```
 
-Requires a running oMLX server with an audio-capable Gemma 4 model loaded
-(default: `gemma-4-E2B-it-qat-4bit`). API key resolution order:
-`$OMLX_API_KEY` → menu-editable config file → `~/.omlx/settings.json`.
+Requires an oMLX server with an audio-capable Gemma 4 model (default:
+`gemma-4-E2B-it-qat-4bit`). The app handles this for you: on launch it
+detects a running server, starts it via the `omlx` CLI when installed,
+and offers in-menu install/download flows otherwise (⚙️ **Setup oMLX**).
+API key resolution order: `$OMLX_API_KEY` → menu-editable config file →
+`~/.omlx/settings.json`.
 
 ## Menubar app
 
@@ -27,9 +30,12 @@ Requires a running oMLX server with an audio-capable Gemma 4 model loaded
 uv run wispy-app
 ```
 
-- 🎤 idle · 🔴 recording · ⏳ transcribing/cleaning · ⚠️ error (+ notification)
+- 🎤 idle · 🔴 recording · ⏳ transcribing/cleaning · 🔧 setup required · ⚠️ error
+- Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped
+- Config *values* are read fresh on every dictation (no reload needed);
+  **Reload Configs** refreshes menu state (e.g. Reset items) after edits
 
 ## Config — editable in the menu, stored as plain text
 
@@ -64,5 +70,15 @@ CLI flags (`--model`, `--cleanup-model`, …) override the config files;
 
 ## Env vars
 
-- `OMLX_BASE_URL` — server URL (default `http://localhost:8000/v1`)
+- `OMLX_BASE_URL` — server origin (default `http://localhost:8000`; `/v1` is appended)
 - `OMLX_API_KEY` — API key (highest precedence)
+
+## Development
+
+```bash
+uv run pytest                      # unit tests (no server needed — HTTP is mocked)
+uv run python -m evals.run_evals   # cleanup-prompt eval suite (needs oMLX running)
+```
+
+See [AGENTS.md](AGENTS.md) for architecture and the macOS/rumps constraints
+that shape the code.
