@@ -38,20 +38,21 @@ _ROWS = [
     "B" * 4 + "W" * 16 + "B" * 4,
     "B" * 4 + "W" * 16 + "B" * 4,
     "B" * 3 + "W" * 18 + "B" * 3,
-    "B" * 3 + "W" * 19 + "B" * 2,
+    "B" * 3 + "W" * 18 + "B" * 3,
     "B" * 2 + "W" * 20 + "B" * 2,
-    "B" * 2 + "W" * 20 + "B" * 2,
-    "B" * 2 + "W" * 4 + "B" * 4 + "W" * 3 + "B" * 4 + "W" * 5 + "B" * 2,
-    "B" * 2 + "W" * 4 + "B" * 4 + "W" * 3 + "B" * 4 + "W" * 5 + "B" * 2,
-    "B" * 2 + "W" * 4 + "B" * 4 + "W" * 3 + "B" * 4 + "W" * 5 + "B" * 2,
-    "B" * 2 + "W" * 4 + "B" * 4 + "W" * 3 + "B" * 4 + "W" * 4 + "B" * 3,
-    "B" * 3 + "W" * 17 + "B" * 4,
-    "B" * 3 + "W" * 17 + "B" * 4,
-    "B" * 3 + "W" * 16 + "B" * 5,
-    "B" * 5 + "W" * 13 + "B" * 6,
-    "B" * 5 + "W" * 13 + "B" * 6,
-    "B" * 5 + "WWBWWWBWWBWWW" + "B" * 6,
-    "B" * 5 + "WWBWWWBWWBWWW" + "B" * 6,
+    # big 5x5 eye sockets: x5-9 and x14-18, y12-16
+    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
+    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
+    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
+    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
+    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
+    "B" * 3 + "W" * 18 + "B" * 3,
+    "B" * 3 + "W" * 18 + "B" * 3,
+    "B" * 4 + "W" * 16 + "B" * 4,
+    "B" * 5 + "W" * 14 + "B" * 5,
+    "B" * 5 + "W" * 14 + "B" * 5,
+    "B" * 5 + "WWBWWBWWBWWBWW" + "B" * 5,
+    "B" * 5 + "WWBWWBWWBWWBWW" + "B" * 5,
 ]
 assert len(_ROWS) == N and all(len(r) == N for r in _ROWS)
 
@@ -100,13 +101,24 @@ def _transcribing():
     return m
 
 
+# Explicit 5x5 X-eye pattern: bold 2px corners, 1px crossing — reads as an
+# X at 18px where thin diagonals blur away.
+_X_EYE = (
+    "XX.XX",
+    ".X.X.",
+    "..X..",
+    ".X.X.",
+    "XX.XX",
+)
+
+
 def _error():
     m = _idle()
-    # X eyes inside the (transparent) sockets, drawn white then mirrored.
-    # Left socket occupies roughly x6-9, y13-16.
-    for i in range(4):
-        _fill(m, 6 + i, 13 + i, 1, 1)          # diagonal ↘
-        _fill(m, 9 - i, 13 + i, 1, 1)          # diagonal ↙
+    # X eyes inside the 5x5 sockets (left: x5-9, y12-16), then mirror.
+    for dy, row in enumerate(_X_EYE):
+        for dx, c in enumerate(row):
+            if c == "X":
+                m[12 + dy][5 + dx] = True
     _mirror_x(m)
     return m
 
