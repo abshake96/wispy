@@ -179,3 +179,21 @@ def test_paste_does_not_clobber_clipboard_when_save_fails(flow, monkeypatch):
 
     # Only the transcript copy happened; no bogus restore of ""
     assert calls == ["hello"]
+
+
+def test_double_finish_does_not_flip_status(flow, monkeypatch):
+    """Review finding: cap timer and key release can both reach
+    _finish_recording; the loser must not overwrite the winner's
+    'Transcribing' status with 'Ready'."""
+    mb, q = flow
+    rec = FakeRecorder(_speech())
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._finish_recording()   # winner: queues audio, sets transcribing
+    assert mb.calls == ["transcribing"]
+    assert q.qsize() == 1
+
+    main._finish_recording()   # loser: sees already-stopped, no-ops
+    assert mb.calls == ["transcribing"]  # status NOT flipped to idle
+    assert q.qsize() == 1                  # no duplicate enqueue

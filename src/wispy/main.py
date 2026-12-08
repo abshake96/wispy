@@ -46,12 +46,22 @@ def _redirect_stdio_to_log() -> None:
     sys.stdout = sys.stderr = fh
 
 
-def _stop_recording() -> np.ndarray | None:
-    """Stop the capture and return the recorded samples (or None)."""
+# Sentinel: recording was already stopped by another path (cap timer vs
+# key-release race). Distinct from None, which means "capture produced no
+# blocks" (genuine no-speech).
+_STOPPED_ELSEWHERE = object()
+
+
+def _stop_recording() -> np.ndarray | None | object:
+    """Stop the capture and return the recorded samples.
+
+    Returns the _STOPPED_ELSEWHERE sentinel when recording had already been
+    stopped — callers must not treat that as "no speech".
+    """
     global _recorder, _recording, _cap_timer
     with _rec_lock:
         if not _recording:
-            return None
+            return _STOPPED_ELSEWHERE
         _recording = False
         rec, _recorder = _recorder, None
         if _cap_timer is not None:
@@ -73,13 +83,16 @@ def _start_recording() -> None:
         _recorder = recorder.Recorder()
         _recorder.start()
         _recording = True
+        # Start the cap timer BEFORE capture: if capture ever raised (its
+        # contract says it never does), the timer still recovers the state
+        # instead of wedging the PTT key until release.
+        _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
+        _cap_timer.start()
         _pending_context = (
             context.capture_context() if config.context_enabled() else None
         )
         block = context.format_block(_pending_context)
         print(f"[ctx] {block or '(nothing captured)'}", flush=True)
-        _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
-        _cap_timer.start()
     _menubar.set_recording()
     print("[ptt] recording started", flush=True)
 
@@ -92,6 +105,10 @@ def _finish_recording() -> None:
     """
     global _pending_context
     samples = _stop_recording()
+    if samples is _STOPPED_ELSEWHERE:
+        # Cap timer and key release raced; the winner owns the status
+        # transition — don't flip the icon under it.
+        return
     if samples is None or float(np.sqrt(np.mean(samples**2))) < SILENCE_RMS:
         print("[ptt] no speech — skipped", flush=True)
         _pending_context = None
