@@ -131,7 +131,9 @@ class WispyMenuBar(rumps.App):
 
     def _build_models_menu(self) -> rumps.MenuItem:
         # One admin-API fetch serves both submenus.
-        audio, cleanup = config.get_model_lists()
+        # Short timeout: this runs on the rumps main thread; a hung oMLX
+        # server must not freeze the menu-bar UI (falls back to Edit… items).
+        audio, cleanup = config.get_model_lists(timeout=3)
         menu = rumps.MenuItem("Models")
         menu.add(self._make_model_menu("Transcribe Model", "transcribe_model", audio))
         menu.add(self._make_model_menu("Cleanup Model", "cleanup_model", cleanup))

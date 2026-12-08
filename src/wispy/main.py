@@ -123,10 +123,11 @@ def _paste_at_cursor(text: str) -> None:
     """Save clipboard → copy transcript → ⌘V → restore clipboard."""
     if not text:
         return
+    saved: str | None = None
     try:
         saved = pyperclip.paste()
     except Exception:
-        saved = ""
+        pass  # couldn't read the clipboard — don't clobber it on restore
     try:
         pyperclip.copy(text)
         time.sleep(_KEYUP_SETTLE_S)
@@ -136,10 +137,11 @@ def _paste_at_cursor(text: str) -> None:
     except Exception as e:
         print(f"[paste] failed: {e}", file=sys.stderr)
     finally:
-        try:
-            pyperclip.copy(saved)
-        except Exception:
-            pass
+        if saved is not None:
+            try:
+                pyperclip.copy(saved)
+            except Exception:
+                pass
 
 
 def _worker() -> None:

@@ -180,13 +180,13 @@ def get_api_key() -> str:
     return ""
 
 
-def get_omlx_models_admin() -> list[dict]:
+def get_omlx_models_admin(timeout: float = 30) -> list[dict]:
     """Fetch detailed model info from the oMLX admin API (see omlx_api)."""
     from . import omlx_api
-    return omlx_api.admin_models()
+    return omlx_api.admin_models(timeout=timeout)
 
 
-def get_model_lists() -> tuple[list[dict], list[dict]]:
+def get_model_lists(timeout: float = 30) -> tuple[list[dict], list[dict]]:
     """One admin-API fetch → (audio_capable, cleanup_suitable) model lists.
 
     oMLX doesn't expose detailed audio capability, so we filter by known
@@ -195,7 +195,7 @@ def get_model_lists() -> tuple[list[dict], list[dict]]:
     Cleanup takes llm + vlm, excluding DFlash2 draft models (they don't work
     standalone).
     """
-    models = get_omlx_models_admin()
+    models = get_omlx_models_admin(timeout=timeout)
     audio = [
         m for m in models
         if m.get("model_type") == "audio_stt"

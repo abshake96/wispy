@@ -149,3 +149,33 @@ def test_start_recording_opens_mic_before_context_capture(flow, monkeypatch):
     assert order == ["mic", "ax"]
     assert main._recording is True
     assert mb.calls == ["recording"]
+
+def test_paste_does_not_clobber_clipboard_when_save_fails(flow, monkeypatch):
+    """If reading the clipboard fails, the restore step must be skipped —
+    otherwise the user's real clipboard gets replaced with garbage."""
+    calls = []
+
+    class FakeClip:
+        def paste(self):
+            raise RuntimeError("pbpaste missing")
+
+        def copy(self, text):
+            calls.append(text)
+
+    monkeypatch.setattr(main.pyperclip, "paste", FakeClip().paste, raising=False)
+    monkeypatch.setattr(main.pyperclip, "copy", FakeClip().copy, raising=False)
+
+    class FakeController:
+        class _Pressed:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def pressed(self, key): return self._Pressed()
+        def tap(self, key): pass
+
+    monkeypatch.setattr(main, "_controller", FakeController())
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+
+    main._paste_at_cursor("hello")
+
+    # Only the transcript copy happened; no bogus restore of ""
+    assert calls == ["hello"]

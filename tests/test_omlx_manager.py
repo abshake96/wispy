@@ -8,7 +8,7 @@ import urllib.error
 
 import pytest
 
-from wispy import omlx_api, omlx_manager
+from wispy import config, omlx_api, omlx_manager
 
 
 class FakeHTTPError(urllib.error.HTTPError):
@@ -181,3 +181,9 @@ def test_can_install_via_pip_on_this_machine():
     expected = (platform.system() == "Darwin" and platform.machine() == "arm64"
                 and (3, 11) <= __import__("sys").version_info[:2] <= (3, 13))
     assert m.can_install_via_pip() == expected
+
+def test_default_model_repo_matches_default_model_id():
+    """The HF repo and served model id must not diverge — repo is derived
+    from the id, so this guards against someone re-hardcoding one side."""
+    assert omlx_manager.DEFAULT_MODEL_REPO == f"mlx-community/{omlx_manager.DEFAULT_MODEL_ID}"
+    assert omlx_manager.DEFAULT_MODEL_ID == config.DEFAULT_TRANSCRIBE_MODEL

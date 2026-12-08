@@ -97,7 +97,7 @@ def test_get_model_lists_filters(config_dir, monkeypatch):
         {"id": "llama-3-8b-dflash2", "model_type": "llm"},   # draft, excluded
         {"id": "embedding-gemma", "model_type": "embedding"},
     ]
-    monkeypatch.setattr(config, "get_omlx_models_admin", lambda: models)
+    monkeypatch.setattr(config, "get_omlx_models_admin", lambda timeout=30: models)
     audio, cleanup = config.get_model_lists()
 
     audio_ids = {m["id"] for m in audio}
@@ -114,7 +114,7 @@ def test_get_model_lists_filters(config_dir, monkeypatch):
 
 
 def test_get_model_lists_unreachable(config_dir, monkeypatch):
-    monkeypatch.setattr(config, "get_omlx_models_admin", lambda: [])
+    monkeypatch.setattr(config, "get_omlx_models_admin", lambda timeout=30: [])
     audio, cleanup = config.get_model_lists()
     assert audio == [] and cleanup == []
     assert config.context_enabled() is True

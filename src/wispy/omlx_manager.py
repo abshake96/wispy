@@ -21,9 +21,11 @@ from pathlib import Path
 
 from . import config, omlx_api, paths
 
-DEFAULT_MODEL_REPO = "mlx-community/gemma-4-E2B-it-qat-4bit"
-# The default model wispy provisions = the default transcribe model.
+# The default model wispy provisions = the default transcribe model. The HF
+# repo is derived from the id so the two can't diverge (a stale repo here
+# would download a model that _check_model_available never reports ready).
 DEFAULT_MODEL_ID = config.DEFAULT_TRANSCRIBE_MODEL
+DEFAULT_MODEL_REPO = f"mlx-community/{DEFAULT_MODEL_ID}"
 SERVER_TIMEOUT = 30  # seconds to wait for server startup
 POLL_INTERVAL = 2  # seconds between health checks
 

@@ -72,10 +72,14 @@ def ping(timeout: float = 3) -> str:
         return "down"
 
 
-def admin_models() -> list[dict]:
+def admin_models(timeout: float = 30) -> list[dict]:
     """Model list from the admin API (id, estimated_size_formatted,
-    model_type, …), or [] when unreachable."""
-    data = request("GET", "/admin/api/models")
+    model_type, …), or [] when unreachable.
+
+    Callers on the UI thread (menu builds) should pass a short timeout so
+    a hung server can't freeze the menu-bar UI.
+    """
+    data = request("GET", "/admin/api/models", timeout=timeout)
     if not data or "models" not in data:
         return []
     return data["models"]
