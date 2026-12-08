@@ -65,36 +65,32 @@ def _start_recording() -> None:
     with _rec_lock:
         if _recording:
             return
-        # Snapshot the focused app/field NOW — at key-down, while it's still the
-        # true dictation target. Runs on the pynput listener thread; never raises.
+        # Open the mic BEFORE capturing AX context: capture does up to ~1000
+        # IPC round-trips on complex AX trees (Electron/Chrome), which would
+        # otherwise clip the first slice of speech. Still on the key-down
+        # path, so the snapshot remains the true dictation target.
+        # Runs on the pynput listener thread; never raises.
+        _recorder = recorder.Recorder()
+        _recorder.start()
+        _recording = True
         _pending_context = (
             context.capture_context() if config.context_enabled() else None
         )
         block = context.format_block(_pending_context)
         print(f"[ctx] {block or '(nothing captured)'}", flush=True)
-        _recorder = recorder.Recorder()
-        _recorder.start()
-        _recording = True
         _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
         _cap_timer.start()
     _menubar.set_recording()
     print("[ptt] recording started", flush=True)
 
 
-def _on_max_duration() -> None:
-    print(f"[ptt] hit {MAX_SECONDS:.0f}s cap", file=sys.stderr, flush=True)
-    _stop_recording()
+def _finish_recording() -> None:
+    """Stop capture and dispatch the result: RMS-gate, enqueue, reset status.
 
-
-def _on_key_press(key) -> None:
-    if key == PTT_KEY:
-        _start_recording()
-
-
-def _on_key_release(key) -> None:
+    Shared by key-release and the max-duration cap, so hitting the cap
+    doesn't discard the recording or wedge the icon on "Recording…".
+    """
     global _pending_context
-    if key != PTT_KEY or not _recording:
-        return
     samples = _stop_recording()
     if samples is None or float(np.sqrt(np.mean(samples**2))) < SILENCE_RMS:
         print("[ptt] no speech — skipped", flush=True)
@@ -105,6 +101,22 @@ def _on_key_release(key) -> None:
     _job_q.put((samples, _pending_context))
     _pending_context = None  # don't keep a field-text snapshot around
     print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
+
+
+def _on_max_duration() -> None:
+    print(f"[ptt] hit {MAX_SECONDS:.0f}s cap", file=sys.stderr, flush=True)
+    _finish_recording()
+
+
+def _on_key_press(key) -> None:
+    if key == PTT_KEY:
+        _start_recording()
+
+
+def _on_key_release(key) -> None:
+    if key != PTT_KEY or not _recording:
+        return
+    _finish_recording()
 
 
 def _paste_at_cursor(text: str) -> None:
