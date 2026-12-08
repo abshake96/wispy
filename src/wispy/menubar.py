@@ -55,7 +55,7 @@ class WispyMenuBar(rumps.App):
         status = self._omlx.status
         ready = status.server_running and status.model_ready
 
-        self._status_item = rumps.MenuItem("Initializing…")
+        self._status_item = rumps.MenuItem("")
         menu: list = [self._status_item, None]  # separator
 
         if not ready:
@@ -72,7 +72,7 @@ class WispyMenuBar(rumps.App):
         ]
 
         self.menu = menu
-        self._status_item.title = self._applied[1] if self._applied else self._compose_initial_status()
+        self._status_item.title = self._compose_initial_status()
 
     def _compose_initial_status(self) -> str:
         """Status line right after (re)building, before any async update."""
@@ -90,7 +90,7 @@ class WispyMenuBar(rumps.App):
         if not status.server_running:
             if status.cli_available:
                 setup_menu.add(rumps.MenuItem("Start oMLX Server",
-                                              callback=self._on_start_omlx))
+                                              callback=self._on_setup_action))
             else:
                 setup_menu.add(rumps.MenuItem("Install oMLX App (recommended)",
                                               callback=self._on_install_omlx_app))
@@ -103,7 +103,7 @@ class WispyMenuBar(rumps.App):
                 setup_menu.add(rumps.MenuItem(f"Downloading model… {pct}%"))
             else:
                 setup_menu.add(rumps.MenuItem("Download Default Model",
-                                              callback=self._on_download_model))
+                                              callback=self._on_setup_action))
         else:
             setup_menu.add(rumps.MenuItem("Refresh Status",
                                           callback=self._on_refresh_status))
@@ -181,39 +181,40 @@ class WispyMenuBar(rumps.App):
     def _run_setup_flow(self, rebuild: bool = True) -> None:
         """Shared background flow: ensure server → ensure model → idle.
         Safe to call from any thread."""
-        status_cb = lambda msg: self.set_status(SETUP[0], msg)
-        if not self._omlx.ensure_server(on_status=status_cb):
-            self.set_status(ERROR[0], self._omlx.status.message)
-            if rebuild:
-                self._rebuild_menu()
+        if not self._omlx.ensure_server(on_status=self._setup_status):
+            self._setup_failed(rebuild)
             return
         if not self._omlx.status.model_ready:
-            if not self._omlx.ensure_model(on_status=status_cb):
-                self.set_status(ERROR[0], self._omlx.status.message)
-                if rebuild:
-                    self._rebuild_menu()
+            if not self._omlx.ensure_model(on_status=self._setup_status):
+                self._setup_failed(rebuild)
                 return
         self.set_idle()
         if rebuild:
             self._rebuild_menu()
 
-    def _on_start_omlx(self, _sender) -> None:
-        threading.Thread(target=self._run_setup_flow, daemon=True).start()
+    def _setup_status(self, msg: str) -> None:
+        self.set_status(SETUP[0], msg)
 
-    def _on_download_model(self, _sender) -> None:
+    def _setup_failed(self, rebuild: bool) -> None:
+        self.set_status(ERROR[0], self._omlx.status.message)
+        if rebuild:
+            self._rebuild_menu()
+
+    def _on_setup_action(self, _sender) -> None:
+        """Both 'Start oMLX Server' and 'Download Default Model' run the
+        same ensure-server → ensure-model flow in the background."""
         threading.Thread(target=self._run_setup_flow, daemon=True).start()
 
     def _on_install_omlx_app(self, _sender) -> None:
         subprocess.run(["open", self._omlx.get_install_url()], check=False)
-        self.set_status(SETUP[0], "Download oMLX, then restart Wispy")
+        self._setup_status("Download oMLX, then restart Wispy")
 
     def _on_install_omlx_pip(self, _sender) -> None:
         def install():
-            status_cb = lambda msg: self.set_status(SETUP[0], msg)
-            if self._omlx.install_via_pip(on_status=status_cb):
+            if self._omlx.install_via_pip(on_status=self._setup_status):
                 self._run_setup_flow()
             else:
-                self.set_status(ERROR[0], self._omlx.status.message)
+                self._setup_failed(rebuild=False)
         threading.Thread(target=install, daemon=True).start()
 
     # --- Menu callbacks ----------------------------------------------------

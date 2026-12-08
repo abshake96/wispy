@@ -5,7 +5,8 @@ element (via the Accessibility API — the SAME TCC grant the pynput keyboard
 listener already needs, so no new permission).
 
 Privacy: secure fields (password boxes, role ``AXSecureTextField``) are never
-read; their text is dropped. Field text is capped and only the tail is kept.
+read; their text is dropped. Field text is capped and sliced around the
+cursor when its position is known (tail kept as fallback).
 
 Every AX call is wrapped defensively — a missing a11y grant, an app that
 exposes nothing, or any PyObjC error returns a partial dict or ``None``. This
@@ -165,7 +166,7 @@ def _nearby_labels(window_el, field_frame) -> list[str]:
     return labels
 
 
-def capture_context(include_field_text: bool = True) -> dict | None:
+def capture_context() -> dict | None:
     """Snapshot the active app + focused field. Returns a small dict or None.
 
     Shape (any field may be absent/empty on failure)::
@@ -257,25 +258,24 @@ def capture_context(include_field_text: bool = True) -> dict | None:
         except (TypeError, ValueError):
             pass
 
-    if include_field_text:
-        value = _ax_value(element, AX.kAXValueAttribute)
-        if value:
-            text = str(value)
-            if ctx["bundle_id"] in _TERMINAL_BUNDLES:
-                # Screen buffer, not a document: no usable cursor. Hand over
-                # the whole (cleaned) viewport and let the model read it —
-                # nvim/vim status rulers etc. carry the cursor's file position.
-                ctx["is_terminal"] = True
-                ctx["field_text"] = _clean_screen(text)[-_SCREEN_CAP:]
-            else:
-                if len(text) > _FIELD_TEXT_CAP:
-                    text = text[:_FIELD_TEXT_CAP]
-                cursor = _ax_range(element, AX.kAXSelectedTextRangeAttribute)
-                ctx["field_text"] = _slice_around_cursor(text, cursor)
-        selected = _ax_value(element, AX.kAXSelectedTextAttribute)
-        if selected:
-            ctx["selected_text"] = str(selected)[-_TAIL_CAP:]
-        ctx["nearby_labels"] = _nearby_labels(window, _ax_frame(element))
+    value = _ax_value(element, AX.kAXValueAttribute)
+    if value:
+        text = str(value)
+        if ctx["bundle_id"] in _TERMINAL_BUNDLES:
+            # Screen buffer, not a document: no usable cursor. Hand over
+            # the whole (cleaned) viewport and let the model read it —
+            # nvim/vim status rulers etc. carry the cursor's file position.
+            ctx["is_terminal"] = True
+            ctx["field_text"] = _clean_screen(text)[-_SCREEN_CAP:]
+        else:
+            if len(text) > _FIELD_TEXT_CAP:
+                text = text[:_FIELD_TEXT_CAP]
+            cursor = _ax_range(element, AX.kAXSelectedTextRangeAttribute)
+            ctx["field_text"] = _slice_around_cursor(text, cursor)
+    selected = _ax_value(element, AX.kAXSelectedTextAttribute)
+    if selected:
+        ctx["selected_text"] = str(selected)[-_TAIL_CAP:]
+    ctx["nearby_labels"] = _nearby_labels(window, _ax_frame(element))
 
     return ctx
 

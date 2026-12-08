@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import io
 import json
-import urllib.error
+import subprocess
 
 import pytest
+from conftest import FakeHTTPError, FakeResponse, patch_urlopen
 
 from wispy import config, omlx_api, omlx_manager
-
-
-class FakeHTTPError(urllib.error.HTTPError):
-    def __init__(self, code):
-        super().__init__("http://x", code, "err", {}, None)
 
 
 @pytest.fixture
@@ -25,69 +20,68 @@ def manager(monkeypatch, config_dir):
     return m
 
 
-def _patch_urlopen(monkeypatch, handler):
-    import urllib.request
-    calls = []
-
-    def fake_urlopen(req, timeout=None):
-        calls.append(req)
-        return handler(req)
-
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    return calls
-
-
-class FakeResponse:
-    def __init__(self, body=b"", status=200):
-        self._body = body
-        self.status = status
-
-    def read(self):
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
 # --- server detection ---------------------------------------------------------
 
 def test_ping_server_running(monkeypatch, manager):
-    _patch_urlopen(monkeypatch, lambda req: FakeResponse(b"{}", 200))
+    patch_urlopen(monkeypatch, lambda req: FakeResponse(b"{}", 200))
     assert manager._ping_server() is True
 
 
-def test_ping_server_401_counts_as_running(monkeypatch, manager):
+def _raise(exc):
     def handler(req):
-        raise FakeHTTPError(401)
-    _patch_urlopen(monkeypatch, handler)
+        raise exc
+    return handler
+
+
+def test_ping_server_401_counts_as_running(monkeypatch, manager):
+    patch_urlopen(monkeypatch, _raise(FakeHTTPError(401)))
     assert manager._ping_server() is True
 
 
 def test_ping_server_connection_refused(monkeypatch, manager):
-    def handler(req):
-        raise OSError("connection refused")
-    _patch_urlopen(monkeypatch, handler)
+    patch_urlopen(monkeypatch, _raise(OSError("refused")))
     assert manager._ping_server() is False
 
 
 def test_ping_server_500_is_not_running(monkeypatch, manager):
-    def handler(req):
-        raise FakeHTTPError(500)
-    _patch_urlopen(monkeypatch, handler)
+    patch_urlopen(monkeypatch, _raise(FakeHTTPError(500)))
     assert manager._ping_server() is False
 
 
 # --- CLI discovery -------------------------------------------------------------
 
 def test_find_cli_checks_known_locations(monkeypatch, manager, tmp_path):
-    fake_cli = tmp_path / "omlx"
+    """Exercise the real candidate search: a fake CLI in ~/.omlx/bin wins
+    when `which` finds nothing."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    fake_home = tmp_path / "home"
+    cli_dir = fake_home / ".omlx" / "bin"
+    cli_dir.mkdir(parents=True)
+    fake_cli = cli_dir / "omlx"
     fake_cli.write_text("#!/bin/sh\n")
     fake_cli.chmod(0o755)
-    monkeypatch.setattr(manager, "_find_cli", lambda: str(fake_cli))
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    # The real /Applications fallback must not leak into the test
+    monkeypatch.setattr(os.path, "isfile", lambda p: str(p) == str(fake_cli))
+    monkeypatch.setattr(os, "access", lambda p, mode: True)
+
     assert manager._find_cli() == str(fake_cli)
+
+
+def test_find_cli_none_when_nothing_installed(monkeypatch, manager, tmp_path):
+    import os
+    import shutil
+    from pathlib import Path
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "empty-home")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(os.path, "isfile", lambda p: False)
+    assert manager._find_cli() is None
 
 
 # --- status composition ---------------------------------------------------------
@@ -137,8 +131,6 @@ def test_ensure_server_starts_via_cli(manager, monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(manager, "_wait_for_server",
                         lambda on_status=None: started.append(1) or True)
-
-    import subprocess
     monkeypatch.setattr(subprocess, "run",
                         lambda *a, **kw: subprocess.CompletedProcess(a, 0))
     assert manager.ensure_server() is True
@@ -155,20 +147,18 @@ def test_ensure_server_no_cli_fails(manager, monkeypatch):
 
 def test_check_model_available_true(monkeypatch, manager):
     body = json.dumps({"models": [{"id": omlx_manager.DEFAULT_MODEL_ID}]}).encode()
-    _patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
+    patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
     assert manager._check_model_available() is True
 
 
 def test_check_model_available_false(monkeypatch, manager):
     body = json.dumps({"models": [{"id": "some-other-model"}]}).encode()
-    _patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
+    patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
     assert manager._check_model_available() is False
 
 
 def test_check_model_available_http_error(monkeypatch, manager):
-    def handler(req):
-        raise OSError("boom")
-    _patch_urlopen(monkeypatch, handler)
+    patch_urlopen(monkeypatch, _raise(OSError("boom")))
     assert manager._check_model_available() is False
 
 
@@ -177,10 +167,12 @@ def test_check_model_available_http_error(monkeypatch, manager):
 def test_can_install_via_pip_on_this_machine():
     # dev machine is arm64 macOS with Python 3.12
     import platform
+    import sys
     m = omlx_manager.OmlxManager()
     expected = (platform.system() == "Darwin" and platform.machine() == "arm64"
-                and (3, 11) <= __import__("sys").version_info[:2] <= (3, 13))
+                and (3, 11) <= sys.version_info[:2] <= (3, 13))
     assert m.can_install_via_pip() == expected
+
 
 def test_default_model_repo_matches_default_model_id():
     """The HF repo and served model id must not diverge — repo is derived

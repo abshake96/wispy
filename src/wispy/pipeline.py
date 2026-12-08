@@ -12,6 +12,7 @@ import base64
 import io
 import time
 import wave
+from collections.abc import Callable
 
 import httpx
 import numpy as np
@@ -19,6 +20,9 @@ import numpy as np
 from . import omlx_api
 
 SAMPLE_RATE = 16_000
+
+# Progress callback: called with a human-readable status message.
+StatusCallback = Callable[[str], None]
 
 
 def base_url() -> str:
@@ -97,7 +101,7 @@ def transcribe_and_cleanup(
     app_context_block: str = "",
     max_tokens: int = 1024,
     do_cleanup: bool = True,
-    on_status=None,
+    on_status: StatusCallback | None = None,
 ) -> tuple[str, str]:
     """Two passes: faithful transcription, then text cleanup. Returns (raw, final).
 

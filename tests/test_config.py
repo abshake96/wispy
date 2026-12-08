@@ -70,7 +70,7 @@ def test_context_block_with_vocabulary_and_info(config_dir):
     assert "Zorblax, Grafana" in block
     assert "Name: Ada" in block
     assert "Company: Acme" in block
-    assert "Email:" not in block.replace("Email:", "", 0) or "Email:\n" not in block
+    assert "Email:" not in block  # blank-valued label lines are dropped
 
 
 def test_vocabulary_line(config_dir):
@@ -117,4 +117,3 @@ def test_get_model_lists_unreachable(config_dir, monkeypatch):
     monkeypatch.setattr(config, "get_omlx_models_admin", lambda timeout=30: [])
     audio, cleanup = config.get_model_lists()
     assert audio == [] and cleanup == []
-    assert config.context_enabled() is True

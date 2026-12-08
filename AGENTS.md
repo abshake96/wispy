@@ -23,7 +23,8 @@ src/wispy/
 ├── context.py       # macOS Accessibility capture (focused app/field) → prompt block
 ├── paths.py         # config/log locations, dev vs bundled
 tools/
-└── ax_probe.py      # CLI to dump AX attributes of the focused element (context debugging)
+├── ax_probe.py      # CLI to dump AX attributes of the focused element (context debugging)
+└── make_icons.py    # generates the skull menu-bar PNGs in src/wispy/icons/
 evals/
 └── run_evals.py     # cleanup-prompt evaluation suite (14 cases)
 tests/

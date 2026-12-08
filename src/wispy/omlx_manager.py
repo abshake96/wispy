@@ -1,7 +1,7 @@
 """oMLX server lifecycle management.
 
-Handles detection, startup, model provisioning, and health monitoring
-for the oMLX inference server that Wispy depends on.
+Handles detection, startup, and model provisioning for the oMLX inference
+server that Wispy depends on.
 
 Strategy:
 1. Detect existing server on port 8000 (or configured URL)
@@ -16,10 +16,15 @@ import os
 import shutil
 import subprocess
 import time
+import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import config, omlx_api, paths
+
+# Progress callback: called with a human-readable status message.
+StatusCallback = Callable[[str], None]
 
 # The default model wispy provisions = the default transcribe model. The HF
 # repo is derived from the id so the two can't diverge (a stale repo here
@@ -122,7 +127,7 @@ class OmlxManager:
     # Server Management
     # ------------------------------------------------------------------
 
-    def ensure_server(self, on_status=None) -> bool:
+    def ensure_server(self, on_status: StatusCallback | None = None) -> bool:
         """Ensure oMLX server is running. Returns True if ready.
 
         Tries to start the server if CLI is available but not running.
@@ -159,7 +164,7 @@ class OmlxManager:
         self._status.message = "Failed to start oMLX server"
         return False
 
-    def _wait_for_server(self, on_status=None) -> bool:
+    def _wait_for_server(self, on_status: StatusCallback | None = None) -> bool:
         """Wait for server to become healthy."""
         deadline = time.monotonic() + SERVER_TIMEOUT
         while time.monotonic() < deadline:
@@ -175,7 +180,7 @@ class OmlxManager:
     # Model Management
     # ------------------------------------------------------------------
 
-    def ensure_model(self, on_status=None) -> bool:
+    def ensure_model(self, on_status: StatusCallback | None = None) -> bool:
         """Ensure the default model is downloaded. Returns True if ready.
 
         Uses the oMLX admin API to download and poll progress.
@@ -254,7 +259,7 @@ class OmlxManager:
                 and platform.machine() == "arm64"
                 and (3, 11) <= sys.version_info[:2] <= (3, 13))
 
-    def install_via_pip(self, on_status=None) -> bool:
+    def install_via_pip(self, on_status: StatusCallback | None = None) -> bool:
         """Install oMLX via pip into a dedicated venv.
 
         Creates ~/Library/Application Support/Wispy/omlx-venv/
@@ -289,13 +294,15 @@ class OmlxManager:
             if on_status:
                 on_status("Starting oMLX server…")
 
-            # Start the server
+            # Start the server on the port the rest of wispy pings
+            # (OMLX_BASE_URL), not a hardcoded 8000.
             omlx_bin = venv_dir / "bin" / "omlx"
             model_dir = Path.home() / ".omlx" / "models"
             model_dir.mkdir(parents=True, exist_ok=True)
+            port = urllib.parse.urlparse(omlx_api.base_url()).port or 8000
 
             subprocess.Popen(
-                [str(omlx_bin), "serve", "--headless", "--port", "8000",
+                [str(omlx_bin), "serve", "--headless", "--port", str(port),
                  "--model-dir", str(model_dir)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
