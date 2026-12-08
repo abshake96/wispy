@@ -62,10 +62,6 @@ _MASK = [[c == "W" for c in r[:12]] for r in _ROWS]
 _MASK = [row + row[::-1] for row in _MASK]
 
 
-def _blank():
-    return [[False] * N for _ in range(N)]
-
-
 def _fill(mask, x0, y0, w, h, value=True):
     for y in range(y0, y0 + h):
         for x in range(x0, x0 + w):
@@ -116,9 +112,7 @@ def _error():
     m = _idle()
     # X eyes inside the 5x5 sockets (left: x5-9, y12-16), then mirror.
     for dy, row in enumerate(_X_EYE):
-        for dx, c in enumerate(row):
-            if c == "X":
-                m[12 + dy][5 + dx] = True
+        m[12 + dy][5:10] = [c == "X" for c in row]
     _mirror_x(m)
     return m
 
