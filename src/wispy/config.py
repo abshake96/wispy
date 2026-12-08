@@ -261,17 +261,21 @@ def get_vocabulary_line() -> str:
 # --- App-context (AX capture) toggle --------------------------------------
 # Flag-file semantics: file ABSENT → enabled (default on); file PRESENT →
 # disabled. Not part of ITEMS — it's a boolean, not editable text.
-_CONTEXT_OFF_FILE = paths.CONFIG_DIR / "ax_context_off"
+# Path is computed per call (fresh-read rule) so tests can isolate CONFIG_DIR.
+
+
+def _context_off_file():
+    return paths.CONFIG_DIR / "ax_context_off"
 
 
 def context_enabled() -> bool:
-    return not _CONTEXT_OFF_FILE.exists()
+    return not _context_off_file().exists()
 
 
 def set_context_enabled(enabled: bool) -> None:
     with _lock:
         if enabled:
-            _CONTEXT_OFF_FILE.unlink(missing_ok=True)
+            _context_off_file().unlink(missing_ok=True)
             return
         paths.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _CONTEXT_OFF_FILE.write_text("", encoding="utf-8")
+        _context_off_file().write_text("", encoding="utf-8")

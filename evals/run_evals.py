@@ -93,9 +93,11 @@ SELF_CORRECTION_CASES = [
         category="self_correction",
     ),
     TestCase(
-        name="user_verbatim",
-        raw="Is there a git hub repo set up here? No, I meant git repo.",
-        expected="Is there a Git repo set up here?",
+        name="mid_sentence_rephrase",
+        raw="Can you check the invoice for the three hundred dollars? No wait, it's three thousand dollars.",
+        # The point of this case is the corrected NUMBER; the cleanup pass
+        # may legitimately adjust articles around it, so assert the correction.
+        expected="three thousand dollars",
         category="self_correction",
     ),
 ]

@@ -136,7 +136,10 @@ def test_reset_flow_custom_reload_reset(app):
     assert find_item(find_item(app.menu, "Text Processing"), "Reset Vocabulary") is None
 
 
-def test_edit_callback_creates_file(app):
+def test_edit_callback_opens_editor(app, monkeypatch):
+    # Don't shell out to `open -t` (pops an editor window) or write the real
+    # config during unit tests — assert the wiring instead.
+    opened = []
+    monkeypatch.setattr(config, "open_in_editor", lambda key: opened.append(key))
     find_item(find_item(app.menu, "Text Processing"), "Edit Vocabulary").callback(None)
-    from wispy import paths
-    assert (paths.CONFIG_DIR / "vocabulary.txt").exists()
+    assert opened == ["vocabulary"]
