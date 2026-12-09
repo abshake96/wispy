@@ -2,17 +2,22 @@
 
 Source art lives in design/icons-src/ (vendored from the portfolio project:
 mic, robot, brain, bug, gear). Each state maps to one icon; the generator
-thresholds its alpha to binary (white-on-transparent), scales it to a common
-~20px footprint, and centers it on a 24x24 canvas. The menubar app loads the
-results as *template* images (rumps template=True), so macOS renders them in
-the correct menu-bar color (white on dark mode, black on light) automatically.
+thresholds its alpha to binary (white-on-transparent), optionally fills the
+shape into a solid silhouette, scales it to a common ~20px footprint, and
+centers it on a 24x24 canvas. The menubar app loads the results as *template*
+images (rumps template=True), so macOS renders them in the correct menu-bar
+color (white on dark mode, black on light) automatically.
 
-States (same treatment, distinct shapes):
-  idle         → robot   (AI assistant on standby)
-  recording    → mic     (capturing your voice)
-  transcribing → brain   (AI processing the words)
-  error        → bug     (something broke)
-  setup        → gear    (configuration / oMLX setup)
+States (distinct shapes; `fill` controls solid-silhouette vs line-art):
+  idle         → robot   (fill: solid block + antenna nubs — face detail lost)
+  recording    → mic     (fill: clean solid mic — the best of the set)
+  transcribing → brain   (fill: ~90% solid blob — folds lost; consider fill=False)
+  error        → bug     (fill: solid body + leg nubs — reads fine)
+  setup        → gear    (fill: solid disc — teeth/hole lost; consider fill=False)
+
+Filling makes bold, readable menu-bar icons but erases interior detail; the
+per-state flag lets each icon keep whichever treatment reads best (the menu
+bar shows one icon at a time, so a mixed set is fine in practice).
 
 Output: src/wispy/icons/<state>.png (24x24 RGBA, binary alpha).
 
@@ -33,13 +38,13 @@ CANVAS = 24          # output canvas (matches menu-bar icon convention + tests)
 TARGET = 20          # largest dimension of the scaled source icon
 THRESHOLD = 128      # alpha threshold: above → opaque white, below → transparent
 
-# state name → source icon (file stem in design/icons-src/)
+# state name → (source icon stem in design/icons-src/, fill_silhouette?)
 STATES = {
-    "idle": "robot",
-    "recording": "mic",
-    "transcribing": "brain",
-    "error": "bug",
-    "setup": "gear",
+    "idle": ("robot", True),
+    "recording": ("mic", True),
+    "transcribing": ("brain", True),
+    "error": ("bug", True),
+    "setup": ("gear", True),
 }
 
 
@@ -126,8 +131,28 @@ def _center(mask, nw, nh, canvas=CANVAS):
     return out
 
 
-def build_state(icon_stem: str) -> list[list[bool]]:
+def _fill_silhouette(mask):
+    """Turn line-art into a solid silhouette: keep the opaque lines, flood the
+    *outside* transparent region in from the border, and fill every enclosed
+    transparent region (the shape's interior) with opaque.
+    """
+    w, h = len(mask[0]), len(mask)
+    outside = [[False] * w for _ in range(h)]
+    stack = ([(x, y) for x in range(w) for y in (0, h - 1)]
+             + [(x, y) for y in range(h) for x in (0, w - 1)])
+    while stack:
+        x, y = stack.pop()
+        if x < 0 or y < 0 or x >= w or y >= h or outside[y][x] or mask[y][x]:
+            continue
+        outside[y][x] = True
+        stack += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    return [[mask[y][x] or not outside[y][x] for x in range(w)] for y in range(h)]
+
+
+def build_state(icon_stem: str, fill: bool) -> list[list[bool]]:
     w, h, mask = _load_mask(SRC_DIR / f"{icon_stem}.png")
+    if fill:
+        mask = _fill_silhouette(mask)
     scaled, nw, nh = _scale_nearest(mask, w, h, TARGET)
     return _center(scaled, nw, nh)
 
@@ -156,10 +181,11 @@ def write_png(mask, path: Path) -> None:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for state, stem in STATES.items():
-        mask = build_state(stem)
+    for state, (stem, fill) in STATES.items():
+        mask = build_state(stem, fill)
         write_png(mask, OUT_DIR / f"{state}.png")
-        print(f"--- {state} ({stem}) ---")
+        kind = "filled" if fill else "line-art"
+        print(f"--- {state} ({stem}, {kind}) ---")
         for row in mask:
             print("".join("██" if c else "··" for c in row))
         print()
