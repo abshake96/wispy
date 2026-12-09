@@ -143,3 +143,55 @@ def test_context_split_between_passes():
     # cleanup gets the full block
     assert "[About the user]" in c_prompt
     assert "full ctx" in c_prompt
+
+# --- cleanup-inflation guard -------------------------------------------------
+
+def test_cleanup_length_cap_formula():
+    # fixed margin dominates short inputs; proportional margin dominates long
+    assert pipeline._cleanup_length_cap(0) == 30
+    assert pipeline._cleanup_length_cap(9) == 39      # 9 + 30 (fixed wins)
+    assert pipeline._cleanup_length_cap(100) == 130   # 100 + 30 (fixed still wins)
+    assert pipeline._cleanup_length_cap(200) == 250   # 200 + 50 (ratio wins)
+    assert pipeline._cleanup_length_cap(500) == 625   # 500 + 125 (ratio wins)
+
+
+def test_cleanup_inflation_falls_back_to_raw():
+    """A cleanup output much longer than the raw transcription is hallucination;
+    the guard must discard it and keep the faithful raw text."""
+    raw = "what's the weather"  # 18 chars, cap = 48
+    rambling = "The user is asking about the weather. " * 20  # ~800 chars
+    client = FakeClient([raw, rambling])
+    out_raw, final = pipeline.transcribe_and_cleanup(
+        "AUDIO", client=client,
+        transcribe_model="t-model", cleanup_model="c-model",
+        cleanup_prompt_template="CLEANUP:",
+    )
+    assert out_raw == raw
+    assert final == raw  # inflated output discarded
+
+
+def test_cleanup_within_cap_is_kept():
+    """Legitimate cleanup that slightly lengthens text (punctuation, spelling
+    out an abbreviation) stays within the cap and is kept."""
+    raw = "ok thanks"  # 9 chars, cap = 39
+    cleaned = "Okay, thanks."  # 13 chars — legitimate expansion
+    client = FakeClient([raw, cleaned])
+    _, final = pipeline.transcribe_and_cleanup(
+        "AUDIO", client=client,
+        transcribe_model="t-model", cleanup_model="c-model",
+        cleanup_prompt_template="CLEANUP:",
+    )
+    assert final == cleaned
+
+
+def test_cleanup_shortening_is_kept():
+    """Normal cleanup (filler removal) shortens the text and is kept."""
+    raw = "um so like the numbers are good"
+    cleaned = "The numbers are good."
+    client = FakeClient([raw, cleaned])
+    _, final = pipeline.transcribe_and_cleanup(
+        "AUDIO", client=client,
+        transcribe_model="t-model", cleanup_model="c-model",
+        cleanup_prompt_template="CLEANUP:",
+    )
+    assert final == cleaned

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import io
+import sys
 import time
 import wave
 from collections.abc import Callable
@@ -23,6 +24,22 @@ SAMPLE_RATE = 16_000
 
 # Progress callback: called with a human-readable status message.
 StatusCallback = Callable[[str], None]
+
+# Cleanup-inflation guard. The cleanup pass only fixes punctuation,
+# capitalization, and grammar, strips fillers, and resolves self-corrections
+# — none of which should make the text meaningfully longer. If its output is
+# much longer than the raw transcription, the model rambled or hallucinated
+# (e.g. answered a question embedded in the audio, or expanded on a terse
+# phrase). Allow a fixed margin for punctuation/spelling-out on short inputs
+# plus a proportional margin for longer ones; beyond that, discard the
+# untrustworthy cleanup output and keep the faithful raw transcription.
+_CLEANUP_SLACK_CHARS = 30
+_CLEANUP_SLACK_RATIO = 0.25
+
+
+def _cleanup_length_cap(raw_len: int) -> int:
+    """Largest cleanup output (in chars) we accept for a raw of `raw_len`."""
+    return raw_len + max(_CLEANUP_SLACK_CHARS, int(raw_len * _CLEANUP_SLACK_RATIO))
 
 
 def base_url() -> str:
@@ -131,6 +148,11 @@ def transcribe_and_cleanup(
     prompt += f"\n\nRaw transcription:\n{raw}"
     final = client.chat(cleanup_model, prompt, max_tokens=max_tokens)
     if not final:
+        final = raw
+    cap = _cleanup_length_cap(len(raw))
+    if len(final) > cap:
+        print(f"[pipe] cleanup output inflated ({len(final)} chars > cap {cap}); "
+              f"keeping raw transcription", file=sys.stderr, flush=True)
         final = raw
     if on_status:
         on_status(f"Done in {time.monotonic() - t0:.1f}s")
