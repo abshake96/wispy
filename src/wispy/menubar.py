@@ -1,6 +1,6 @@
 """macOS menu-bar UI via rumps only — no raw AppKit.
 
-State changes (skull icon + status line) come from listener/worker threads;
+State changes (menu-bar icon + status line) come from listener/worker threads;
 a rumps timer on the main run loop applies them. Menu editors just open the
 plain-text config files in the default editor (see config.py) — no custom
 dialog code.
@@ -22,9 +22,9 @@ from . import config, omlx_api, omlx_manager
 
 ICON_DIR = Path(__file__).parent / "icons"
 
-# Status states: (skull-icon name under icons/, status line). Every state is
-# the same skull, distinguished by shape: plain / +dot / forehead dots /
-# X eyes / carved "!".
+# Status states: (icon name under icons/, status line). Each state maps to a
+# distinct portfolio pixel-art icon: robot (idle) / mic (recording) /
+# brain (transcribing) / bug (error) / gear (setup).
 IDLE = ("idle", "Ready — hold Right Option to dictate")
 RECORDING = ("recording", "Recording…")
 TRANSCRIBING = ("transcribing", "Transcribing…")

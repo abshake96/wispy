@@ -1,19 +1,20 @@
-"""Generate wispy's menu-bar icons as thresholded (binary) PNGs.
+"""Generate wispy's menu-bar icons from the portfolio pixel-art set.
 
-Source art: the 24x24 pixel skull (design/skull.svg). Every pixel is run
-through a threshold filter: above threshold → fully opaque white, below →
-fully transparent. The menubar app loads these as *template* images
-(rumps template=True), so macOS renders them in the correct menu-bar color
-(white on dark mode, black on light) automatically.
+Source art lives in design/icons-src/ (vendored from the portfolio project:
+mic, robot, brain, bug, gear). Each state maps to one icon; the generator
+thresholds its alpha to binary (white-on-transparent), scales it to a common
+~20px footprint, and centers it on a 24x24 canvas. The menubar app loads the
+results as *template* images (rumps template=True), so macOS renders them in
+the correct menu-bar color (white on dark mode, black on light) automatically.
 
-Variants (same skull, state distinguished by shape, not color):
-  idle        — the skull
-  recording   — skull + solid dot, top right
-  transcribing— skull + three dots carved into the forehead
-  error       — skull + X eyes
-  setup       — skull + "!" carved into the forehead
+States (same treatment, distinct shapes):
+  idle         → robot   (AI assistant on standby)
+  recording    → mic     (capturing your voice)
+  transcribing → brain   (AI processing the words)
+  error        → bug     (something broke)
+  setup        → gear    (configuration / oMLX setup)
 
-Output: src/wispy/icons/<state>.png (24x24 RGBA).
+Output: src/wispy/icons/<state>.png (24x24 RGBA, binary alpha).
 
 Usage: uv run python tools/make_icons.py
 """
@@ -24,114 +25,112 @@ import struct
 import zlib
 from pathlib import Path
 
-OUT_DIR = Path(__file__).resolve().parent.parent / "src" / "wispy" / "icons"
-N = 24
-THRESHOLD = 128  # grayscale threshold: above → white opaque, below → transparent
+ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT / "design" / "icons-src"
+OUT_DIR = ROOT / "src" / "wispy" / "icons"
 
-# --- Base skull grid (from design/skull.svg), B=background W=skull --------
+CANVAS = 24          # output canvas (matches menu-bar icon convention + tests)
+TARGET = 20          # largest dimension of the scaled source icon
+THRESHOLD = 128      # alpha threshold: above → opaque white, below → transparent
 
-_ROWS = [
-    "B" * 24, "B" * 24, "B" * 24, "B" * 24,
-    "B" * 8 + "W" * 8 + "B" * 8,
-    "B" * 7 + "W" * 11 + "B" * 6,
-    "B" * 5 + "W" * 13 + "B" * 6,
-    "B" * 4 + "W" * 16 + "B" * 4,
-    "B" * 4 + "W" * 16 + "B" * 4,
-    "B" * 3 + "W" * 18 + "B" * 3,
-    "B" * 3 + "W" * 18 + "B" * 3,
-    "B" * 2 + "W" * 20 + "B" * 2,
-    # big 5x5 eye sockets: x5-9 and x14-18, y12-16
-    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
-    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
-    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
-    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
-    "B" * 2 + "W" * 3 + "B" * 5 + "W" * 4 + "B" * 5 + "W" * 3 + "B" * 2,
-    "B" * 3 + "W" * 18 + "B" * 3,
-    "B" * 3 + "W" * 18 + "B" * 3,
-    "B" * 4 + "W" * 16 + "B" * 4,
-    "B" * 5 + "W" * 14 + "B" * 5,
-    "B" * 5 + "W" * 14 + "B" * 5,
-    "B" * 5 + "WWBWWBWWBWWBWW" + "B" * 5,
-    "B" * 5 + "WWBWWBWWBWWBWW" + "B" * 5,
-]
-assert len(_ROWS) == N and all(len(r) == N for r in _ROWS)
-
-# Symmetrize (left half mirrored onto right), then threshold to a mask:
-# True = opaque white pixel, False = transparent.
-_MASK = [[c == "W" for c in r[:12]] for r in _ROWS]
-_MASK = [row + row[::-1] for row in _MASK]
-
-
-def _fill(mask, x0, y0, w, h, value=True):
-    for y in range(y0, y0 + h):
-        for x in range(x0, x0 + w):
-            if 0 <= x < N and 0 <= y < N:
-                mask[y][x] = value
-
-
-def _mirror_x(mask):
-    """Copy the left half's changes onto the right (for symmetric detail)."""
-    for row in mask:
-        for x in range(12):
-            row[N - 1 - x] = row[x]
-
-
-# --- Variants ---------------------------------------------------------------
-
-def _idle():
-    return [row[:] for row in _MASK]
-
-
-def _recording():
-    m = _idle()
-    _fill(m, 18, 1, 4, 4)  # solid dot, top right
-    return m
-
-
-def _transcribing():
-    m = _idle()
-    # three dots carved out of the forehead (transparent holes in white)
-    _fill(m, 7, 6, 2, 2, False)
-    _fill(m, 11, 6, 2, 2, False)
-    _fill(m, 15, 6, 2, 2, False)
-    return m
-
-
-# Explicit 5x5 X-eye pattern: bold 2px corners, 1px crossing — reads as an
-# X at 18px where thin diagonals blur away.
-_X_EYE = (
-    "XX.XX",
-    ".X.X.",
-    "..X..",
-    ".X.X.",
-    "XX.XX",
-)
-
-
-def _error():
-    m = _idle()
-    # X eyes inside the 5x5 sockets (left: x5-9, y12-16), then mirror.
-    for dy, row in enumerate(_X_EYE):
-        m[12 + dy][5:10] = [c == "X" for c in row]
-    _mirror_x(m)
-    return m
-
-
-def _setup():
-    m = _idle()
-    # "!" carved into the forehead: vertical bar + dot
-    _fill(m, 11, 5, 2, 4, False)
-    _fill(m, 11, 10, 2, 1, False)
-    return m
-
-
-VARIANTS = {
-    "idle": _idle,
-    "recording": _recording,
-    "transcribing": _transcribing,
-    "error": _error,
-    "setup": _setup,
+# state name → source icon (file stem in design/icons-src/)
+STATES = {
+    "idle": "robot",
+    "recording": "mic",
+    "transcribing": "brain",
+    "error": "bug",
+    "setup": "gear",
 }
+
+
+# --- Minimal PNG reader (RGBA8, no dependencies) ----------------------------
+
+def _read_png(path: Path):
+    """Decode an 8-bit RGBA PNG into (width, height, rows-of-RGBA-bytes)."""
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path}: not a PNG"
+    pos, idat = 8, b""
+    width = height = None
+    while pos < len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        tag = data[pos + 4:pos + 8]
+        if tag == b"IHDR":
+            width, height, bitdepth, colortype = struct.unpack(
+                ">IIBB", data[pos + 8:pos + 18])
+            assert bitdepth == 8 and colortype == 6, \
+                f"{path}: need 8-bit RGBA, got depth={bitdepth} type={colortype}"
+        elif tag == b"IDAT":
+            idat += data[pos + 8:pos + 8 + length]
+        elif tag == b"IEND":
+            break
+        pos += 12 + length
+
+    raw = zlib.decompress(idat)
+    bpp = 4
+    stride = width * bpp
+    rows = []
+    prev = bytearray(stride)
+    p = 0
+    for _ in range(height):
+        ft = raw[p]; p += 1
+        line = bytearray(raw[p:p + stride]); p += stride
+        if ft == 1:      # Sub
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 255
+        elif ft == 2:    # Up
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif ft == 3:    # Average
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + (left + prev[i]) // 2) & 255
+        elif ft == 4:    # Paeth
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pred) & 255
+        rows.append(line)
+        prev = line
+    return width, height, rows
+
+
+def _load_mask(path: Path) -> tuple[int, int, list[list[bool]]]:
+    """Threshold a PNG's alpha into a boolean mask (True = opaque)."""
+    w, h, rows = _read_png(path)
+    return w, h, [[row[x * 4 + 3] > THRESHOLD for x in range(w)] for row in rows]
+
+
+# --- Scale + center onto the canvas -----------------------------------------
+
+def _scale_nearest(mask, w, h, target):
+    """Nearest-neighbor scale so the larger dimension == target."""
+    f = target / max(w, h)
+    nw, nh = max(1, round(w * f)), max(1, round(h * f))
+    out = []
+    for y in range(nh):
+        sy = min(h - 1, int((y + 0.5) * h / nh))
+        out.append([mask[sy][min(w - 1, int((x + 0.5) * w / nw))] for x in range(nw)])
+    return out, nw, nh
+
+
+def _center(mask, nw, nh, canvas=CANVAS):
+    ox, oy = (canvas - nw) // 2, (canvas - nh) // 2
+    out = [[False] * canvas for _ in range(canvas)]
+    for y in range(nh):
+        for x in range(nw):
+            out[oy + y][ox + x] = mask[y][x]
+    return out
+
+
+def build_state(icon_stem: str) -> list[list[bool]]:
+    w, h, mask = _load_mask(SRC_DIR / f"{icon_stem}.png")
+    scaled, nw, nh = _scale_nearest(mask, w, h, TARGET)
+    return _center(scaled, nw, nh)
+
 
 # --- Minimal PNG writer (RGBA, no dependencies) ------------------------------
 
@@ -140,13 +139,12 @@ def _chunk(tag: bytes, data: bytes) -> bytes:
             + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
 
-def write_png(mask, path: Path, scale: int = 1) -> None:
-    width = height = N * scale
+def write_png(mask, path: Path) -> None:
+    width = height = len(mask)
     raw = bytearray()
-    for y in range(height):
+    for row in mask:
         raw.append(0)  # filter: none
-        for x in range(width):
-            opaque = mask[y // scale][x // scale]
+        for opaque in row:
             # Threshold filter result: white opaque, or fully transparent.
             raw += b"\xff\xff\xff\xff" if opaque else b"\x00\x00\x00\x00"
     png = (b"\x89PNG\r\n\x1a\n"
@@ -158,15 +156,14 @@ def write_png(mask, path: Path, scale: int = 1) -> None:
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for name, builder in VARIANTS.items():
-        mask = builder()
-        write_png(mask, OUT_DIR / f"{name}.png", scale=1)
-        # ASCII preview
-        print(f"--- {name} ---")
+    for state, stem in STATES.items():
+        mask = build_state(stem)
+        write_png(mask, OUT_DIR / f"{state}.png")
+        print(f"--- {state} ({stem}) ---")
         for row in mask:
-            print("".join("██" if c else "  " for c in row))
+            print("".join("██" if c else "··" for c in row))
         print()
-    print(f"wrote {len(VARIANTS)} icons to {OUT_DIR}")
+    print(f"wrote {len(STATES)} icons to {OUT_DIR}")
 
 
 if __name__ == "__main__":

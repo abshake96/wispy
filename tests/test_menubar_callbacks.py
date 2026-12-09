@@ -18,12 +18,27 @@ pytestmark = pytest.mark.skipif(platform.system() != "Darwin",
 
 rumps = pytest.importorskip("rumps")
 
-from wispy import config
+from wispy import config, paths
 from wispy.menubar import WispyMenuBar
 
 
+@pytest.fixture(scope="module", autouse=True)
+def isolated_config(tmp_path_factory):
+    """Point CONFIG_DIR at a temp dir for the whole module.
+
+    The menu is built once (module-scoped `app`) and reads config at
+    construction; without isolation these tests depend on — and write to —
+    the developer's real config, so a customized setting breaks them.
+    """
+    cfg = tmp_path_factory.mktemp("wispy-menubar-config")
+    original = paths.CONFIG_DIR
+    paths.CONFIG_DIR = cfg
+    yield cfg
+    paths.CONFIG_DIR = original
+
+
 @pytest.fixture(scope="module")
-def app():
+def app(isolated_config):
     """One WispyMenuBar for the module; wait for the background setup check."""
     application = WispyMenuBar()
     time.sleep(2.0)  # _initial_setup_check thread
