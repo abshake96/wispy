@@ -32,10 +32,9 @@ uv run wispy-app
 
 - Menu-bar icon: thresholded white template images (auto-invert for dark
   mode), one per state — robot (idle), mic (recording), chip (transcribing),
-  bug (error), gear (setup). Mic/bug/chip are solid silhouettes; robot/gear
-  stay line-art (filling them erases their detail). Sourced from the
-  portfolio pixel-art set (`design/icons-src/`), normalized to 24×24.
-  Regenerate with `uv run python tools/make_icons.py`.
+  bug (error), gear (setup). All use the portfolio pixel-art icons in their
+  native line-art form. Sourced from `design/icons-src/`, normalized to
+  24×24. Regenerate with `uv run python tools/make_icons.py`.
 - Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped

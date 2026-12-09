@@ -8,17 +8,16 @@ centers it on a 24x24 canvas. The menubar app loads the results as *template*
 images (rumps template=True), so macOS renders them in the correct menu-bar
 color (white on dark mode, black on light) automatically.
 
-States (distinct shapes; `fill` controls solid-silhouette vs line-art):
-  idle         → robot   (line-art: a filled robot is a featureless blob)
-  recording    → mic     (filled: clean solid mic — the best of the set)
-  transcribing → chip    (filled: solid chip with pin nubs — reads as compute;
-                          replaces the brain, which was a blob when filled)
-  error        → bug     (filled: solid body + leg nubs — reads fine)
-  setup        → gear    (line-art: a filled gear is a featureless disc)
+States (all use the icon's native line-art form):
+  idle         → robot   (AI assistant on standby)
+  recording    → mic     (capturing your voice)
+  transcribing → chip    (compute/processing; replaced the brain)
+  error        → bug     (something broke)
+  setup        → gear    (configuration / oMLX setup)
 
-Filling makes bold, readable menu-bar icons but erases interior detail; the
-per-state flag lets each icon keep whichever treatment reads best (the menu
-bar shows one icon at a time, so a mixed set is fine in practice).
+A per-state `fill` flag can turn an icon into a solid silhouette, but it is
+OFF for every state — the native line-art look is preferred. (Filling erases
+interior detail: the robot's face, the gear's teeth, the brain's folds.)
 
 Output: src/wispy/icons/<state>.png (24x24 RGBA, binary alpha).
 
@@ -40,11 +39,12 @@ TARGET = 20          # largest dimension of the scaled source icon
 THRESHOLD = 128      # alpha threshold: above → opaque white, below → transparent
 
 # state name → (source icon stem in design/icons-src/, fill_silhouette?)
+# fill is OFF for every state — icons are used in their native line-art form.
 STATES = {
     "idle": ("robot", False),
-    "recording": ("mic", True),
-    "transcribing": ("chip", True),
-    "error": ("bug", True),
+    "recording": ("mic", False),
+    "transcribing": ("chip", False),
+    "error": ("bug", False),
     "setup": ("gear", False),
 }
 
