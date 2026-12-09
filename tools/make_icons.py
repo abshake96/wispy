@@ -1,7 +1,7 @@
 """Generate wispy's menu-bar icons from the portfolio pixel-art set.
 
 Source art lives in design/icons-src/ (vendored from the portfolio project:
-mic, robot, brain, bug, gear). Each state maps to one icon; the generator
+mic, robot, chip, bug, gear). Each state maps to one icon; the generator
 thresholds its alpha to binary (white-on-transparent), optionally fills the
 shape into a solid silhouette, scales it to a common ~20px footprint, and
 centers it on a 24x24 canvas. The menubar app loads the results as *template*
@@ -9,11 +9,12 @@ images (rumps template=True), so macOS renders them in the correct menu-bar
 color (white on dark mode, black on light) automatically.
 
 States (distinct shapes; `fill` controls solid-silhouette vs line-art):
-  idle         → robot   (fill: solid block + antenna nubs — face detail lost)
-  recording    → mic     (fill: clean solid mic — the best of the set)
-  transcribing → brain   (fill: ~90% solid blob — folds lost; consider fill=False)
-  error        → bug     (fill: solid body + leg nubs — reads fine)
-  setup        → gear    (fill: solid disc — teeth/hole lost; consider fill=False)
+  idle         → robot   (line-art: a filled robot is a featureless blob)
+  recording    → mic     (filled: clean solid mic — the best of the set)
+  transcribing → chip    (filled: solid chip with pin nubs — reads as compute;
+                          replaces the brain, which was a blob when filled)
+  error        → bug     (filled: solid body + leg nubs — reads fine)
+  setup        → gear    (line-art: a filled gear is a featureless disc)
 
 Filling makes bold, readable menu-bar icons but erases interior detail; the
 per-state flag lets each icon keep whichever treatment reads best (the menu
@@ -40,11 +41,11 @@ THRESHOLD = 128      # alpha threshold: above → opaque white, below → transp
 
 # state name → (source icon stem in design/icons-src/, fill_silhouette?)
 STATES = {
-    "idle": ("robot", True),
+    "idle": ("robot", False),
     "recording": ("mic", True),
-    "transcribing": ("brain", True),
+    "transcribing": ("chip", True),
     "error": ("bug", True),
-    "setup": ("gear", True),
+    "setup": ("gear", False),
 }
 
 

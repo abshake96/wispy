@@ -24,7 +24,7 @@ ICON_DIR = Path(__file__).parent / "icons"
 
 # Status states: (icon name under icons/, status line). Each state maps to a
 # distinct portfolio pixel-art icon: robot (idle) / mic (recording) /
-# brain (transcribing) / bug (error) / gear (setup).
+# chip (transcribing) / bug (error) / gear (setup).
 IDLE = ("idle", "Ready — hold Right Option to dictate")
 RECORDING = ("recording", "Recording…")
 TRANSCRIBING = ("transcribing", "Transcribing…")
