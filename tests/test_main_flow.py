@@ -17,8 +17,9 @@ from wispy import main
 
 
 class FakeRecorder:
-    def __init__(self, samples):
+    def __init__(self, samples, voice_age=0.0):
         self._samples = samples
+        self._voice_age = voice_age  # seconds since the last "speech" block
         self.started = False
         self.stopped = False
 
@@ -28,6 +29,29 @@ class FakeRecorder:
     def stop(self):
         self.stopped = True
         return self._samples
+
+    def time_since_voice(self):
+        return self._voice_age
+
+
+class FakeTimer:
+    """Stand-in for threading.Timer: records the delay/callback and fires
+    only when told to — tests must never depend on real timer threads."""
+
+    def __init__(self, delay, func):
+        self.delay = delay
+        self.func = func
+        self.cancelled = False
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        if not self.cancelled:
+            self.func()
 
 
 class FakeMenuBar:
@@ -61,9 +85,13 @@ def flow(monkeypatch):
     monkeypatch.setattr(main, "_recording", False)
     monkeypatch.setattr(main, "_worker_active", False)
     monkeypatch.setattr(main, "_cap_timer", None)
+    monkeypatch.setattr(main, "_watchdog_timer", None)
     monkeypatch.setattr(main, "_pending_context", None)
     monkeypatch.setattr(main, "_client", None)
     monkeypatch.setattr(main, "_client_key", "")
+    # No real timer threads during tests: the cap timer and the silence
+    # watchdog are scripted fakes the tests fire (or don't) explicitly.
+    monkeypatch.setattr(main.threading, "Timer", FakeTimer)
     return mb, q
 
 
@@ -452,3 +480,84 @@ def test_stop_recording_discards_leftover_recorder(flow, monkeypatch):
     assert result is main._STOPPED_ELSEWHERE
     assert closed == [True]
     assert main._recorder is None
+
+
+# --- silence watchdog: a missed key-release must not leave the mic open -----
+
+
+def test_watchdog_stops_a_silent_capture(flow, monkeypatch):
+    """A missed key-release (focus change, disabled event tap, dead listener
+    thread) must not leave the mic open until the 30s cap: the watchdog ends
+    the capture after pure silence."""
+    mb, q = flow
+    rec = FakeRecorder(_speech(), voice_age=99.0)  # silence past the timeout
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._watchdog_tick()
+
+    assert rec.stopped
+    assert q.qsize() == 1
+    assert mb.calls == ["transcribing"]
+    assert main._recording is False
+
+
+def test_watchdog_leaves_an_active_capture_alone(flow, monkeypatch):
+    """Speech heard recently ⇒ the chain reschedules, the capture continues."""
+    mb, q = flow
+    rec = FakeRecorder(_speech(), voice_age=1.0)  # speech just now
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._watchdog_tick()
+
+    assert not rec.stopped
+    assert q.empty()
+    assert main._watchdog_timer is not None
+    assert main._watchdog_timer.delay == main.WATCHDOG_INTERVAL_S
+
+
+def test_watchdog_chain_cannot_outlive_the_recording(flow, monkeypatch):
+    """Stopping the capture cancels the watchdog: the chain can't keep
+    firing (or wake the PTT key) after the state has been flipped."""
+    mb, q = flow
+    rec = FakeRecorder(_speech())
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+    timer = main.threading.Timer(0, lambda: None)
+    monkeypatch.setattr(main, "_watchdog_timer", timer)
+
+    main._finish_recording()
+
+    assert timer.cancelled
+    assert main._watchdog_timer is None
+
+
+# --- bounded backlog: a slow server must not grow the queue without limit ---
+
+
+def test_queue_evicts_oldest_when_full(flow, monkeypatch):
+    """The newest dictation always wins: with the backlog at the cap, the
+    oldest queued job is evicted (logged, never silent) to make room."""
+    mb, q = flow
+    for _ in range(main.MAX_QUEUED_JOBS):
+        q.put(("oldest", None))
+    rec = FakeRecorder(_speech())
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._finish_recording()
+
+    assert q.qsize() == main.MAX_QUEUED_JOBS
+    jobs = [q.get_nowait() for _ in range(q.qsize())]
+    # FIFO: the evicted marker is gone, the new capture is at the tail.
+    assert all(s == "oldest" for s, _ in jobs[:-1])
+    assert float(np.sqrt(np.mean(jobs[-1][0] ** 2))) == 0.5
+    assert mb.calls == ["transcribing"]
+
+
+def test_queued_jobs_reports_backlog_depth(flow):
+    mb, q = flow
+    assert main.queued_jobs() == 0
+    q.put(("a", None))
+    assert main.queued_jobs() == 1

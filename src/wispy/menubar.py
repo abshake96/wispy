@@ -284,6 +284,12 @@ class WispyMenuBar(rumps.App):
         if main.is_recording():
             return RECORDING
         if main.has_pending_work():
+            # Queue-aware: a bounded backlog is real state, so the status
+            # line says how much is waiting — an eviction or a slow server
+            # is never invisible behind a bare "Transcribing…".
+            n = main.queued_jobs()
+            if n > 0:
+                return (TRANSCRIBING[0], f"{TRANSCRIBING[1]} ({n} in queue)")
             return TRANSCRIBING
         return None
 

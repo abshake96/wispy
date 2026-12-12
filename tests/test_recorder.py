@@ -99,3 +99,49 @@ def test_failed_start_leaves_no_stream_behind(monkeypatch):
 
     assert stream.closed
     assert rec._stream is None
+
+
+# --- voice tracking (the missed-key-release watchdog's input) ----------------
+
+
+class FakeClock:
+    """Scripted monotonic clock: tests advance time by assigning .now."""
+
+    def __init__(self, start: float = 0.0):
+        self.now = start
+
+    def monotonic(self):
+        return self.now
+
+
+def _timed_rec(monkeypatch, clock, threshold=0.01):
+    monkeypatch.setattr(recorder, "sd", FakeSD(FakeStream()))
+    monkeypatch.setattr(recorder.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(recorder, "SPEECH_RMS", threshold)
+    return recorder.Recorder()
+
+
+def test_voice_tracking_counts_loud_blocks(monkeypatch):
+    """Blocks above the threshold reset the voice timer; quiet blocks don't."""
+    clock = FakeClock()
+    rec = _timed_rec(monkeypatch, clock)
+
+    clock.now = 10.0
+    _feed(rec, np.full(16, 0.5, dtype=np.float32))    # loud ⇒ voice @ 10.0
+    clock.now = 13.0
+    _feed(rec, np.full(16, 0.001, dtype=np.float32))  # quiet ⇒ no update
+    clock.now = 15.0
+
+    assert rec.time_since_voice() == 5.0  # last voice @ 10.0, now @ 15.0
+
+
+def test_voice_threshold_is_respected(monkeypatch):
+    """A block below the (raised) threshold does not count as voice, so the
+    timer keeps growing from construction."""
+    clock = FakeClock()
+    rec = _timed_rec(monkeypatch, clock, threshold=0.1)
+
+    clock.now = 3.0
+    _feed(rec, np.full(16, 0.05, dtype=np.float32))  # 0.05 < 0.1 ⇒ not voice
+
+    assert rec.time_since_voice() == 3.0

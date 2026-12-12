@@ -10,6 +10,12 @@ truth, and the menubar icon is reconciled against them every tick — queued
 status messages (set_* calls) only ever decide the non-busy state, so no
 failure path can leave the icon wedged on "Recording…"/"Transcribing…" or
 an open stream behind.
+
+Two backstops keep a degraded server from wedging the session:
+- a silence watchdog ends a capture that has gone quiet (a missed key-release
+  or a dead listener thread must not leave the mic open until the 30s cap),
+- the job queue is bounded: the newest dictation always wins, so a slow
+  server can't grow the backlog without limit.
 """
 
 from __future__ import annotations
@@ -29,7 +35,9 @@ from . import config, context, menubar, paths, pipeline, recorder, warmup
 SAMPLE_RATE = pipeline.SAMPLE_RATE
 MAX_SECONDS = 30.0          # Gemma 4 audio tower caps clips at ~30s
 PTT_KEY = keyboard.Key.alt_r
-SILENCE_RMS = 0.01          # below this peak-RMS ⇒ treat capture as "no speech"
+SILENCE_TIMEOUT_S = 10.0    # pure silence this long ends the capture (watchdog)
+WATCHDOG_INTERVAL_S = 2.0   # silence checks run this often while recording
+MAX_QUEUED_JOBS = 5          # bounded backlog: the newest dictation wins
 _KEYUP_SETTLE_S = 0.08
 _PASTE_SETTLE_S = 0.15
 
@@ -42,6 +50,7 @@ _rec_lock = threading.Lock()
 _controller = keyboard.Controller()
 _menubar: menubar.WispyMenuBar | None = None
 _cap_timer: threading.Timer | None = None
+_watchdog_timer: threading.Timer | None = None
 _client: pipeline.OmlxClient | None = None
 _client_key = ""
 
@@ -79,7 +88,7 @@ def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
     snapshot must belong to the enqueued job, never to whatever a later
     key-press has written in the meantime.
     """
-    global _recorder, _recording, _cap_timer, _pending_context
+    global _recorder, _recording, _cap_timer, _watchdog_timer, _pending_context
     with _rec_lock:
         rec, was_recording = _recorder, _recording
         _recorder, _recording = None, False
@@ -88,6 +97,9 @@ def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
         if _cap_timer is not None:
             _cap_timer.cancel()
             _cap_timer = None
+        if _watchdog_timer is not None:
+            _watchdog_timer.cancel()
+            _watchdog_timer = None
         if not was_recording:
             # Defensive: a leftover recorder must never outlive its state —
             # drain/close it here so no stream is orphaned.
@@ -101,7 +113,7 @@ def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
 
 
 def _start_recording() -> None:
-    global _recorder, _recording, _cap_timer, _pending_context
+    global _recorder, _recording, _cap_timer, _watchdog_timer, _pending_context
     error: Exception | None = None
     with _rec_lock:
         if _recording:
@@ -126,6 +138,11 @@ def _start_recording() -> None:
             # instead of wedging the PTT key until release.
             _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
             _cap_timer.start()
+            # Silence watchdog: own Timer chain, independent of the pynput
+            # listener, so a missed key-release (or a dead listener thread)
+            # can't leave the mic open until the 30s cap.
+            _watchdog_timer = threading.Timer(WATCHDOG_INTERVAL_S, _watchdog_tick)
+            _watchdog_timer.start()
             _pending_context = (
                 context.capture_context() if config.context_enabled() else None
             )
@@ -156,13 +173,60 @@ def _finish_recording() -> None:
         # transition — don't flip the icon under it.
         return
     samples, ctx = result  # type: ignore[misc]
-    if samples is None or float(np.sqrt(np.mean(samples**2))) < SILENCE_RMS:
+    if samples is None or float(np.sqrt(np.mean(samples**2))) < recorder.SPEECH_RMS:
         print("[ptt] no speech — skipped", flush=True)
         _menubar.set_idle()
         return
     _menubar.set_transcribing()
-    _job_q.put((samples, ctx))
+    _enqueue_job(samples, ctx)
     print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
+
+
+def _enqueue_job(samples: np.ndarray, ctx: dict | None) -> None:
+    """Queue a capture, evicting the oldest queued job when the backlog
+    already holds MAX_QUEUED_JOBS.
+
+    The backlog is bounded so a slow/hung oMLX server can't grow it without
+    limit (memory + wait time). Eviction keeps the newest dictation — the
+    user is speaking now, so the newest capture is the one that matters;
+    evictions are logged, never silent.
+    """
+    while _job_q.qsize() >= MAX_QUEUED_JOBS:
+        try:
+            _job_q.get_nowait()
+        except queue.Empty:
+            break
+        print("[ptt] queue full — evicted the oldest queued dictation",
+              file=sys.stderr, flush=True)
+    _job_q.put((samples, ctx))
+
+
+def _watchdog_tick() -> None:
+    """One silence check on the watchdog chain: end the capture when the mic
+    has heard pure silence for SILENCE_TIMEOUT_S.
+
+    The primary stop signal is key-release; this is the backstop for when
+    that event is missed (focus change, disabled event tap, dead listener
+    thread) — the same trailing-silence rule the CLI record() uses, at a
+    conservative timeout so a long thinking pause mid-sentence doesn't cut
+    a dictation short.
+    """
+    global _watchdog_timer
+    with _rec_lock:
+        stop = False
+        if _recording and _recorder is not None:
+            stop = _recorder.time_since_voice() >= SILENCE_TIMEOUT_S
+            # Reschedule while still recording: the state flip and the
+            # cancel both happen under this lock, so the chain can't
+            # outlive the recording or be orphaned by a race.
+            _watchdog_timer = threading.Timer(WATCHDOG_INTERVAL_S, _watchdog_tick)
+            _watchdog_timer.start()
+        else:
+            _watchdog_timer = None
+    if stop:
+        print(f"[ptt] {SILENCE_TIMEOUT_S:.0f}s of silence — stopping capture",
+              file=sys.stderr, flush=True)
+        _finish_recording()
 
 
 def _on_max_duration() -> None:
@@ -212,6 +276,11 @@ def has_pending_work() -> bool:
     """True while a transcription job is queued or running — i.e. the user
     has not yet been shown its result."""
     return not _job_q.empty() or _worker_active
+
+
+def queued_jobs() -> int:
+    """Depth of the pending transcription backlog (for the status line)."""
+    return _job_q.qsize()
 
 
 def _paste_at_cursor(text: str) -> bool:
@@ -304,13 +373,16 @@ def _worker() -> None:
 
 def _shutdown() -> None:
     """Quit cleanup: never orphan an open stream or client on the way out."""
-    global _recorder, _recording, _cap_timer, _client, _client_key
+    global _recorder, _recording, _cap_timer, _watchdog_timer, _client, _client_key
     with _rec_lock:
         rec, _recorder = _recorder, None
         _recording = False
         if _cap_timer is not None:
             _cap_timer.cancel()
             _cap_timer = None
+        if _watchdog_timer is not None:
+            _watchdog_timer.cancel()
+            _watchdog_timer = None
     if rec is not None:
         rec.abort()  # discard the capture; the process is going away
     client, _client = _client, None

@@ -201,6 +201,16 @@ def test_active_worker_shows_transcribing(app, monkeypatch):
     assert app._applied[0] == "transcribing"
 
 
+def test_queue_depth_shown_in_transcribing_status(app, monkeypatch):
+    """A bounded backlog is real state: the status line says how much is
+    waiting, so a slow server or an eviction is never invisible behind a
+    bare 'Transcribing…'."""
+    _set_main_state(monkeypatch, jobs=2)
+    app._tick(None)
+    assert app._applied[0] == "transcribing"
+    assert "2 in queue" in app._applied[1]
+
+
 def test_error_message_shown_while_idle(app, monkeypatch):
     _set_main_state(monkeypatch)
     app.set_error("Paste failed — the transcript never reached the target app")
