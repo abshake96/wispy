@@ -7,6 +7,8 @@ no Accessibility permissions needed.
 from __future__ import annotations
 
 import queue
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -41,6 +43,9 @@ class FakeMenuBar:
     def set_transcribing(self):
         self.calls.append("transcribing")
 
+    def set_error(self, message):
+        self.calls.append(("error", message))
+
     def set_status(self, icon, msg):
         self.calls.append(("status", icon, msg))
 
@@ -54,8 +59,11 @@ def flow(monkeypatch):
     monkeypatch.setattr(main, "_job_q", q)
     monkeypatch.setattr(main, "_recorder", None)
     monkeypatch.setattr(main, "_recording", False)
+    monkeypatch.setattr(main, "_worker_active", False)
     monkeypatch.setattr(main, "_cap_timer", None)
     monkeypatch.setattr(main, "_pending_context", None)
+    monkeypatch.setattr(main, "_client", None)
+    monkeypatch.setattr(main, "_client_key", "")
     return mb, q
 
 
@@ -219,3 +227,228 @@ def test_key_press_kicks_warmup(flow, config_dir, monkeypatch):
     assert kicked == [["gemma-4-E2B-it-qat-4bit"]]  # default, deduped
     assert main._recording is True
     assert mb.calls == ["recording"]
+
+
+# --- lifecycle hardening: failure paths must never wedge or leak -----------
+
+class _FakeClient:
+    def __init__(self, api_key=""):
+        self.key = api_key
+
+    def close(self):
+        pass
+
+
+def test_mic_open_failure_resets_state_and_shows_error(flow, monkeypatch):
+    """A raising mic open must not leave a non-None _recorder that
+    _stop_recording can't reach, and must show an error, never a live
+    capture state."""
+    mb, q = flow
+    aborted = []
+
+    class BadRec:
+        def start(self):
+            raise RuntimeError("no default input device")
+
+        def abort(self):
+            aborted.append(True)
+
+        def stop(self):
+            return None
+
+    monkeypatch.setattr(main.recorder, "Recorder", BadRec)
+
+    main._start_recording()  # must not raise
+
+    assert main._recording is False
+    assert main._recorder is None
+    assert main._pending_context is None
+    assert aborted == [True]
+    assert q.empty()
+    assert mb.calls == [("error", "no default input device")]
+
+
+def test_raising_start_handler_cannot_kill_listener(flow, monkeypatch):
+    """An exception escaping an on_press handler would kill the listener
+    thread (hotkey dead until restart) — the handler must contain it and
+    transition the status instead of wedging on "Recording…"."""
+    mb, q = flow
+    monkeypatch.setattr(main, "PTT_KEY", None)
+
+    def boom(_models):
+        raise RuntimeError("warmup blew up")
+
+    monkeypatch.setattr(main.warmup, "warm_models", boom)
+
+    main._on_key_press(None)  # must not raise
+
+    assert main._recording is False
+    assert main._recorder is None
+    assert q.empty()
+    assert mb.calls == [("error", "warmup blew up")]
+
+
+def test_raising_finish_handler_cannot_kill_listener(flow, monkeypatch):
+    mb, q = flow
+    monkeypatch.setattr(main, "PTT_KEY", None)
+    monkeypatch.setattr(main, "_recording", True)
+
+    def boom():
+        raise RuntimeError("kaput")
+
+    monkeypatch.setattr(main, "_finish_recording", boom)
+
+    main._on_key_release(None)  # must not raise
+
+    assert mb.calls == [("error", "kaput")]
+
+
+def _fake_paste(monkeypatch, fails: bool):
+    """Wire the clipboard/controller doubles; return the copied texts."""
+    copied: list[str] = []
+
+    class Clip:
+        def paste(self):
+            if fails:
+                raise RuntimeError("no clipboard")
+            return ""
+
+        def copy(self, text):
+            if fails:
+                raise RuntimeError("no clipboard")
+            copied.append(text)
+
+    class Controller:
+        class _Pressed:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def pressed(self, key): return self._Pressed()
+        def tap(self, key): pass
+
+    monkeypatch.setattr(main.pyperclip, "paste", Clip().paste)
+    monkeypatch.setattr(main.pyperclip, "copy", Clip().copy)
+    monkeypatch.setattr(main, "_controller", Controller())
+    monkeypatch.setattr(main.time, "sleep", lambda s: None)
+    return copied
+
+
+def _stub_pipeline(monkeypatch, result):
+    monkeypatch.setattr(main.config, "get_api_key", lambda: "test-key")
+    monkeypatch.setattr(main.pipeline, "OmlxClient", _FakeClient)
+    monkeypatch.setattr(main.pipeline, "transcribe_and_cleanup",
+                        lambda *a, **kw: result)
+
+
+def _run_worker_once(q, mb, timeout=2.0):
+    """Run the worker against the queued jobs and wait for its status
+    transition (the worker thread then parks on the next get())."""
+    threading.Thread(target=main._worker, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and q.qsize() > 0:
+        time.sleep(0.01)
+    while time.monotonic() < deadline and not mb.calls:
+        time.sleep(0.01)
+
+
+def test_paste_failure_sets_error_not_idle(flow, monkeypatch, config_dir):
+    """A transcript that never appeared must surface an error — the icon
+    must not fall back to "Ready" as if the paste had succeeded."""
+    mb, q = flow
+    _stub_pipeline(monkeypatch, ("raw words", "clean words"))
+    _fake_paste(monkeypatch, fails=True)
+    q.put((np.full(160, 0.5, dtype=np.float32), None))
+
+    _run_worker_once(q, mb)
+
+    assert "idle" not in mb.calls
+    assert mb.calls[-1][0] == "error"
+    assert "never" in mb.calls[-1][1]
+    assert main._worker_active is False
+
+
+def test_successful_paste_shows_idle(flow, monkeypatch, config_dir):
+    mb, q = flow
+    _stub_pipeline(monkeypatch, ("raw words", "clean words"))
+    copied = _fake_paste(monkeypatch, fails=False)
+    q.put((np.full(160, 0.5, dtype=np.float32), None))
+
+    _run_worker_once(q, mb)
+
+    # transcript copied first, then the (empty) saved clipboard restored
+    assert copied == ["clean words", ""]
+    assert mb.calls == ["idle"]
+
+
+def test_pipeline_exception_sets_error(flow, monkeypatch, config_dir):
+    mb, q = flow
+    _stub_pipeline(monkeypatch, None)
+
+    def boom(*a, **kw):
+        raise ConnectionError("server hung up")
+
+    monkeypatch.setattr(main.pipeline, "transcribe_and_cleanup", boom)
+    q.put((np.full(160, 0.5, dtype=np.float32), None))
+
+    _run_worker_once(q, mb)
+
+    assert mb.calls == [("error", "server hung up")]
+
+
+def test_state_accessors_track_actual_state(flow, monkeypatch):
+    mb, q = flow
+    assert main.is_recording() is False
+    assert main.has_pending_work() is False
+
+    monkeypatch.setattr(main, "_recording", True)
+    assert main.is_recording() is True
+
+    q.put((np.zeros(16, dtype=np.float32), None))
+    assert main.has_pending_work() is True
+    q.get_nowait()
+    monkeypatch.setattr(main, "_worker_active", True)
+    assert main.has_pending_work() is True
+
+
+def test_shutdown_closes_stream_and_client(flow, monkeypatch):
+    """Quit cleanup: no stream may be orphaned on the way out."""
+    mb, q = flow
+    closed = []
+
+    class Rec:
+        def abort(self):
+            closed.append(True)
+
+    class Client:
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(main, "_recorder", Rec())
+    monkeypatch.setattr(main, "_recording", True)
+    monkeypatch.setattr(main, "_client", Client())
+
+    main._shutdown()
+
+    assert closed == [True, True]
+    assert main._recorder is None
+    assert main._recording is False
+
+
+def test_stop_recording_discards_leftover_recorder(flow, monkeypatch):
+    """A non-None _recorder with _recording already False (shouldn't happen,
+    but must never leak) is still drained and closed."""
+    mb, q = flow
+    closed = []
+
+    class Rec:
+        def stop(self):
+            closed.append(True)
+            return None
+
+    monkeypatch.setattr(main, "_recorder", Rec())
+    monkeypatch.setattr(main, "_recording", False)
+
+    result = main._stop_recording()
+
+    assert result is main._STOPPED_ELSEWHERE
+    assert closed == [True]
+    assert main._recorder is None

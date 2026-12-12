@@ -4,6 +4,12 @@ pynput listens for the global hotkey, sounddevice captures audio, a worker
 thread runs the oMLX transcription+cleanup pipeline, and the result is pasted
 at the cursor via clipboard + synthetic ⌘V (original clipboard restored).
 The rumps menu-bar app runs on the main thread.
+
+Lifecycle rule: the capture/worker globals below are the single source of
+truth, and the menubar icon is reconciled against them every tick — queued
+status messages (set_* calls) only ever decide the non-busy state, so no
+failure path can leave the icon wedged on "Recording…"/"Transcribing…" or
+an open stream behind.
 """
 
 from __future__ import annotations
@@ -31,10 +37,13 @@ _job_q: queue.Queue = queue.Queue()
 _pending_context: dict | None = None  # AX snapshot from key-down (see _start_recording)
 _recorder: recorder.Recorder | None = None
 _recording = False
+_worker_active = False       # True between dequeuing a job and its status flip
 _rec_lock = threading.Lock()
 _controller = keyboard.Controller()
 _menubar: menubar.WispyMenuBar | None = None
 _cap_timer: threading.Timer | None = None
+_client: pipeline.OmlxClient | None = None
+_client_key = ""
 
 
 def _redirect_stdio_to_log() -> None:
@@ -52,49 +61,87 @@ def _redirect_stdio_to_log() -> None:
 _STOPPED_ELSEWHERE = object()
 
 
-def _stop_recording() -> np.ndarray | None | object:
-    """Stop the capture and return the recorded samples.
+def _error_text(e: BaseException) -> str:
+    """Human-readable failure text for the status line. Some httpx/OS
+    exceptions render as an empty str(); show the type then, never a
+    bare "Error: " with no detail."""
+    text = str(e).strip()
+    return text if text else f"{type(e).__name__} (no details)"
 
-    Returns the _STOPPED_ELSEWHERE sentinel when recording had already been
-    stopped — callers must not treat that as "no speech".
+
+def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
+    """Stop the capture, cancel the cap timer, and snapshot the pending
+    context; return the recorded samples together with the context, or the
+    _STOPPED_ELSEWHERE sentinel when the recording was already stopped.
+
+    The context snapshot is taken together with the state flip, under the
+    same lock: key-release and the cap timer both run here, and the
+    snapshot must belong to the enqueued job, never to whatever a later
+    key-press has written in the meantime.
     """
-    global _recorder, _recording, _cap_timer
+    global _recorder, _recording, _cap_timer, _pending_context
     with _rec_lock:
-        if not _recording:
-            return _STOPPED_ELSEWHERE
-        _recording = False
-        rec, _recorder = _recorder, None
+        rec, was_recording = _recorder, _recording
+        _recorder, _recording = None, False
+        pending = _pending_context
+        _pending_context = None
         if _cap_timer is not None:
             _cap_timer.cancel()
             _cap_timer = None
-    return rec.stop() if rec is not None else None
+        if not was_recording:
+            # Defensive: a leftover recorder must never outlive its state —
+            # drain/close it here so no stream is orphaned.
+            if rec is not None:
+                try:
+                    rec.stop()
+                except Exception:
+                    traceback.print_exc()
+            return _STOPPED_ELSEWHERE
+        return (rec.stop() if rec is not None else None), pending
 
 
 def _start_recording() -> None:
     global _recorder, _recording, _cap_timer, _pending_context
+    error: Exception | None = None
     with _rec_lock:
         if _recording:
             return
         # Open the mic BEFORE capturing AX context: capture does up to ~1000
-        # IPC round-trips on complex AX trees (Electron/Chrome), which would
-        # otherwise clip the first slice of speech. Still on the key-down
-        # path, so the snapshot remains the true dictation target.
-        # Runs on the pynput listener thread; never raises.
-        _recorder = recorder.Recorder()
-        _recorder.start()
-        _recording = True
-        # Start the cap timer BEFORE capture: if capture ever raised (its
-        # contract says it never does), the timer still recovers the state
-        # instead of wedging the PTT key until release.
-        _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
-        _cap_timer.start()
-        _pending_context = (
-            context.capture_context() if config.context_enabled() else None
-        )
-        block = context.format_block(_pending_context)
-        print(f"[ctx] {block or '(nothing captured)'}", flush=True)
-    _menubar.set_recording()
-    print("[ptt] recording started", flush=True)
+        # IPC round-trips on complex AX trees and would clip the first slice
+        # of speech. Still on the key-down path, so the snapshot remains the
+        # true dictation target.
+        #
+        # Only publish the recorder once the stream is actually open: a
+        # failed open (device unavailable, TCC denial, PortAudio error) must
+        # not leave a half-open stream that _stop_recording can't reach.
+        rec = recorder.Recorder()
+        try:
+            rec.start()
+        except Exception as e:
+            error = e
+        else:
+            _recorder, _recording = rec, True
+            # Start the cap timer BEFORE capture: if capture ever raised (its
+            # contract says it never does), the timer still recovers the state
+            # instead of wedging the PTT key until release.
+            _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
+            _cap_timer.start()
+            _pending_context = (
+                context.capture_context() if config.context_enabled() else None
+            )
+    if error is not None:
+        # Close any half-open stream before giving up: a failed open must
+        # not leave a stream that _stop_recording can't reach.
+        try:
+            rec.abort()
+        except Exception:
+            traceback.print_exc()
+        print(f"[ptt] mic open failed: {error}", file=sys.stderr, flush=True)
+        _menubar.set_error(_error_text(error))
+        return
+    if _recording:
+        _menubar.set_recording()
+        print("[ptt] recording started", flush=True)
 
 
 def _finish_recording() -> None:
@@ -103,20 +150,18 @@ def _finish_recording() -> None:
     Shared by key-release and the max-duration cap, so hitting the cap
     doesn't discard the recording or wedge the icon on "Recording…".
     """
-    global _pending_context
-    samples = _stop_recording()
-    if samples is _STOPPED_ELSEWHERE:
+    result = _stop_recording()
+    if result is _STOPPED_ELSEWHERE:
         # Cap timer and key release raced; the winner owns the status
         # transition — don't flip the icon under it.
         return
+    samples, ctx = result  # type: ignore[misc]
     if samples is None or float(np.sqrt(np.mean(samples**2))) < SILENCE_RMS:
         print("[ptt] no speech — skipped", flush=True)
-        _pending_context = None
         _menubar.set_idle()
         return
     _menubar.set_transcribing()
-    _job_q.put((samples, _pending_context))
-    _pending_context = None  # don't keep a field-text snapshot around
+    _job_q.put((samples, ctx))
     print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
 
 
@@ -126,29 +171,64 @@ def _on_max_duration() -> None:
 
 
 def _on_key_press(key) -> None:
-    if key == PTT_KEY:
-        # Kick the background warm-up before the mic opens: thread spawns are
-        # O(µs), and an oMLX eviction (model not resident) then gets loaded
-        # while the user is speaking instead of after key-release.
-        warmup.warm_models(warmup.configured_models())
-        _start_recording()
+    """pynput callback — must never raise: an escaped exception kills the
+    listener thread, which would leave the hotkey dead until restart."""
+    try:
+        if key == PTT_KEY:
+            # Kick the background warm-up before the mic opens: thread spawns are
+            # O(µs), and an oMLX eviction (model not resident) then gets loaded
+            # while the user is speaking instead of after key-release.
+            warmup.warm_models(warmup.configured_models())
+            _start_recording()
+    except Exception as e:
+        traceback.print_exc()
+        # Never leave a stream open or the icon on "Recording…" behind us.
+        try:
+            _stop_recording()
+        except Exception:
+            traceback.print_exc()
+        _menubar.set_error(_error_text(e))
 
 
 def _on_key_release(key) -> None:
-    if key != PTT_KEY or not _recording:
-        return
-    _finish_recording()
+    """pynput callback — must never raise: an escaped exception kills the
+    listener thread, which would leave the hotkey dead until restart."""
+    try:
+        if key != PTT_KEY or not _recording:
+            return
+        _finish_recording()
+    except Exception as e:
+        traceback.print_exc()
+        _menubar.set_error(_error_text(e))
 
 
-def _paste_at_cursor(text: str) -> None:
-    """Save clipboard → copy transcript → ⌘V → restore clipboard."""
+def is_recording() -> bool:
+    """Actual capture state; the menubar icon is reconciled against this
+    every tick, so a stale status message can never outlive a capture."""
+    return _recording
+
+
+def has_pending_work() -> bool:
+    """True while a transcription job is queued or running — i.e. the user
+    has not yet been shown its result."""
+    return not _job_q.empty() or _worker_active
+
+
+def _paste_at_cursor(text: str) -> bool:
+    """Save clipboard → copy transcript → ⌘V → restore clipboard.
+
+    Returns True when the transcript was dispatched; the worker shows an
+    error (not "Ready") when the paste never happened, so a lost transcript
+    is never mistaken for a successful one.
+    """
     if not text:
-        return
+        return False
     saved: str | None = None
     try:
         saved = pyperclip.paste()
     except Exception:
         pass  # couldn't read the clipboard — don't clobber it on restore
+    ok = True
     try:
         pyperclip.copy(text)
         time.sleep(_KEYUP_SETTLE_S)
@@ -157,49 +237,89 @@ def _paste_at_cursor(text: str) -> None:
         time.sleep(_PASTE_SETTLE_S)
     except Exception as e:
         print(f"[paste] failed: {e}", file=sys.stderr)
+        ok = False
     finally:
         if saved is not None:
             try:
                 pyperclip.copy(saved)
             except Exception:
                 pass
+    return ok
+
+
+def _get_client() -> pipeline.OmlxClient:
+    global _client, _client_key
+    # Recreate the client when the API key changes (user may edit it
+    # from the menu after launch).
+    key = config.get_api_key()
+    if _client is None or key != _client_key:
+        if _client is not None:
+            _client.close()
+        _client = pipeline.OmlxClient(api_key=key)
+        _client_key = key
+    return _client
+
+
+def _run_job(samples: np.ndarray, ctx: dict | None) -> None:
+    """Run the two-pass pipeline on one capture and paste the result.
+
+    The status transition runs on every exit — idle on success, error on
+    failure — so no job can ever leave the icon lying about its state.
+    """
+    audio_b64 = pipeline.encode_wav(samples)
+    raw, final = pipeline.transcribe_and_cleanup(
+        audio_b64,
+        client=_get_client(),
+        transcribe_model=config.get("transcribe_model"),
+        cleanup_model=config.get("cleanup_model"),
+        cleanup_prompt_template=config.get("cleanup_prompt"),
+        vocab_line=config.get_vocabulary_line(),
+        context_block=config.get_context_block(),
+        app_context_short=context.format_block(ctx, include_nearby_text=False),
+        app_context_block=context.format_block(ctx),
+        on_status=lambda msg: _menubar.set_status("transcribing", msg),
+    )
+    print(f"[pipe] raw: {raw!r}", flush=True)
+    if _paste_at_cursor(final):
+        _menubar.set_idle()
+    else:
+        _menubar.set_error("Paste failed — the transcript never reached the "
+                           "target app")
 
 
 def _worker() -> None:
     """Consume recordings; run the two-pass pipeline; paste the result."""
-    client: pipeline.OmlxClient | None = None
-    client_key = ""
+    global _worker_active
     while True:
         samples, ctx = _job_q.get()
+        _worker_active = True
         try:
-            # Recreate the client when the API key changes (user may edit it
-            # from the menu after launch).
-            key = config.get_api_key()
-            if client is None or key != client_key:
-                if client is not None:
-                    client.close()
-                client = pipeline.OmlxClient(api_key=key)
-                client_key = key
-            audio_b64 = pipeline.encode_wav(samples)
-            raw, final = pipeline.transcribe_and_cleanup(
-                audio_b64,
-                client=client,
-                transcribe_model=config.get("transcribe_model"),
-                cleanup_model=config.get("cleanup_model"),
-                cleanup_prompt_template=config.get("cleanup_prompt"),
-                vocab_line=config.get_vocabulary_line(),
-                context_block=config.get_context_block(),
-                app_context_short=context.format_block(ctx, include_nearby_text=False),
-                app_context_block=context.format_block(ctx),
-                on_status=lambda msg: _menubar.set_status("transcribing", msg),
-            )
-            print(f"[pipe] raw: {raw!r}", flush=True)
-            _paste_at_cursor(final)
+            _run_job(samples, ctx)
         except Exception as e:
             traceback.print_exc()
-            _menubar.set_error(str(e))
-        else:
-            _menubar.set_idle()
+            _menubar.set_error(_error_text(e))
+        finally:
+            _worker_active = False
+
+
+def _shutdown() -> None:
+    """Quit cleanup: never orphan an open stream or client on the way out."""
+    global _recorder, _recording, _cap_timer, _client, _client_key
+    with _rec_lock:
+        rec, _recorder = _recorder, None
+        _recording = False
+        if _cap_timer is not None:
+            _cap_timer.cancel()
+            _cap_timer = None
+    if rec is not None:
+        rec.abort()  # discard the capture; the process is going away
+    client, _client = _client, None
+    _client_key = ""
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def main() -> None:
@@ -223,6 +343,7 @@ def main() -> None:
         menubar_app.run()
     finally:
         listener.stop()
+        _shutdown()
 
 
 if __name__ == "__main__":

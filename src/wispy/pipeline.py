@@ -22,6 +22,21 @@ from . import omlx_api
 
 SAMPLE_RATE = 16_000
 
+# Per-request oMLX timeouts, chosen per phase rather than one blanket value:
+#   connect: local server — a few seconds means it isn't listening, so fail
+#            fast and show the error instead of hanging.
+#   write:   the request body (base64 WAV, a few MB at most for a ≤30s
+#            clip) goes over the loopback interface.
+#   read:    the model generates before the (non-streaming) response starts
+#            arriving. Clips are capped at ~30s (~25 tokens/s ⇒ ≲30s of
+#            generation), so a 120s read deadline is a generous multiple of
+#            the worst-case legitimate latency.
+# The old blanket 600s timeout let a server that accepts the connection and
+# then stall wedge the single worker on "Transcribing…" for ~20 minutes.
+# A hung request now fails within ~2 minutes, and the worker shows the
+# error instead of hanging.
+DEFAULT_TIMEOUT = httpx.Timeout(read=120.0, connect=5.0, write=30.0, pool=5.0)
+
 # Progress callback: called with a human-readable status message.
 StatusCallback = Callable[[str], None]
 
@@ -81,7 +96,8 @@ def build_transcribe_prompt(vocab_line: str = "", app_context_block: str = "") -
 
 
 class OmlxClient:
-    def __init__(self, api_key: str = "", base: str | None = None, timeout: float = 600):
+    def __init__(self, api_key: str = "", base: str | None = None,
+                 timeout: httpx.Timeout | float = DEFAULT_TIMEOUT):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._client = httpx.Client(base_url=base or base_url(), headers=headers,
                                     timeout=timeout)
