@@ -18,7 +18,7 @@ import numpy as np
 import pyperclip
 from pynput import keyboard
 
-from . import config, context, menubar, paths, pipeline, recorder
+from . import config, context, menubar, paths, pipeline, recorder, warmup
 
 SAMPLE_RATE = pipeline.SAMPLE_RATE
 MAX_SECONDS = 30.0          # Gemma 4 audio tower caps clips at ~30s
@@ -127,6 +127,10 @@ def _on_max_duration() -> None:
 
 def _on_key_press(key) -> None:
     if key == PTT_KEY:
+        # Kick the background warm-up before the mic opens: thread spawns are
+        # O(µs), and an oMLX eviction (model not resident) then gets loaded
+        # while the user is speaking instead of after key-release.
+        warmup.warm_models(warmup.configured_models())
         _start_recording()
 
 

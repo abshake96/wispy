@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_HOST = "http://localhost:8000"
@@ -70,6 +71,38 @@ def ping(timeout: float = 3) -> str:
         return "up_unauthorized" if e.code == 401 else "down"
     except Exception:
         return "down"
+
+
+def model_load_state(model_id: str, timeout: float = 2) -> str:
+    """Residency state of one model on the server.
+
+    Returns 'loaded', 'loading', 'unloaded', or 'unreachable'. An id the
+    server doesn't know reports 'unloaded' (the inference path would then
+    trigger an on-demand load, same as for a known-but-evicted model).
+    """
+    data = request("GET", "/admin/api/models", timeout=timeout)
+    if not data or "models" not in data:
+        return "unreachable"
+    for model in data.get("models") or []:
+        if model.get("id") == model_id:
+            if model.get("loaded"):
+                return "loaded"
+            return "loading" if model.get("is_loading") else "unloaded"
+    return "unloaded"
+
+
+def load_model(model_id: str, timeout: float = 300) -> bool:
+    """Ask the server to load a model into memory (blocks until the load
+    finishes).
+
+    Returns True when the server reports the model loaded. Anything else
+    (409 'already loading', transport failure) is just False — callers that
+    care re-poll with model_load_state().
+    """
+    quoted = urllib.parse.quote(model_id, safe="")
+    data = request("POST", f"/admin/api/models/{quoted}/load", {},
+                  timeout=timeout)
+    return bool(data and data.get("status") == "ok")
 
 
 def admin_models(timeout: float = 30) -> list[dict]:

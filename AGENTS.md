@@ -18,6 +18,7 @@ src/wispy/
 ├── omlx_api.py      # THE oMLX HTTP layer: base_url (env OMLX_BASE_URL), api key, ping, admin models
 ├── omlx_manager.py  # oMLX server detection/startup, default-model download via admin API
 ├── recorder.py      # Recorder class: sounddevice mic capture (shared by CLI and app)
+├── warmup.py        # background model warm-up: poll residency, trigger loads
 ├── menubar.py       # rumps menu-bar UI, oMLX setup section, status icon state machine
 ├── config.py        # Item registry: plain-text config files + defaults + model-list filtering
 ├── context.py       # macOS Accessibility capture (focused app/field) → prompt block
@@ -32,6 +33,7 @@ tests/
 │                        # (FakeResponse/FakeHTTPError/patch_urlopen) — reuse,
 │                        # don't re-create per file
 ├── test_*.py            # unit tests (pytest; HTTP mocked, no server needed)
+│                      # (test_warmup.py covers the residency-polling warmer)
 └── test_menubar_callbacks.py  # headless rumps menu tests (macOS-only; skips
                          # server-dependent cases when oMLX is unreachable)
 ```

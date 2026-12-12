@@ -197,3 +197,25 @@ def test_double_finish_does_not_flip_status(flow, monkeypatch):
     main._finish_recording()   # loser: sees already-stopped, no-ops
     assert mb.calls == ["transcribing"]  # status NOT flipped to idle
     assert q.qsize() == 1                  # no duplicate enqueue
+
+
+def test_key_press_kicks_warmup(flow, config_dir, monkeypatch):
+    """Key-down must kick the background warm-up for every configured model
+    (deduped) and still start the recording."""
+    mb, q = flow
+    kicked = []
+    monkeypatch.setattr(main.warmup, "warm_models",
+                        lambda models: kicked.append(models))
+    monkeypatch.setattr(main, "PTT_KEY", None)
+    monkeypatch.setattr(main.recorder, "Recorder",
+                        lambda: type("R", (), {"start": lambda s: None,
+                                                "stop": lambda s: None})())
+    try:
+        main._on_key_press(None)
+    finally:
+        if main._cap_timer is not None:
+            main._cap_timer.cancel()
+
+    assert kicked == [["gemma-4-E2B-it-qat-4bit"]]  # default, deduped
+    assert main._recording is True
+    assert mb.calls == ["recording"]

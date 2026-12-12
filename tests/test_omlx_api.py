@@ -31,6 +31,13 @@ def no_key(monkeypatch):
     monkeypatch.setattr(omlx_api, "api_key", lambda: "")
 
 
+@pytest.fixture
+def clean_env(monkeypatch):
+    monkeypatch.delenv("OMLX_API_KEY", raising=False)
+    monkeypatch.delenv("OMLX_BASE_URL", raising=False)
+    monkeypatch.setattr(omlx_api, "api_key", lambda: "")
+
+
 def _raise(exc):
     def handler(req):
         raise exc
@@ -97,3 +104,51 @@ def test_admin_models_timeout_passed_through(monkeypatch, no_key):
     monkeypatch.setattr(urllib.request, "urlopen", handler)
     omlx_api.admin_models(timeout=3)
     assert seen["timeout"] == 3
+
+
+# --- Residency (warm-up) endpoints ---------------------------------------
+
+
+def _admin_models_response(monkeypatch, models):
+    body = json.dumps({"models": models}).encode()
+    return patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
+
+
+def test_model_load_state_loaded(monkeypatch):
+    _admin_models_response(monkeypatch, [{"id": "a", "loaded": True}])
+    assert omlx_api.model_load_state("a", timeout=1) == "loaded"
+
+
+def test_model_load_state_loading(monkeypatch):
+    _admin_models_response(monkeypatch, [{"id": "a", "loaded": False,
+                                          "is_loading": True}])
+    assert omlx_api.model_load_state("a") == "loading"
+
+
+def test_model_load_state_unloaded(monkeypatch):
+    _admin_models_response(monkeypatch, [{"id": "a", "loaded": False,
+                                          "is_loading": False}])
+    assert omlx_api.model_load_state("a") == "unloaded"
+
+
+def test_model_load_state_unknown_id(monkeypatch):
+    _admin_models_response(monkeypatch, [{"id": "other", "loaded": True}])
+    assert omlx_api.model_load_state("a") == "unloaded"
+
+
+def test_model_load_state_unreachable(monkeypatch):
+    patch_urlopen(monkeypatch, _raise(OSError("refused")))
+    assert omlx_api.model_load_state("a") == "unreachable"
+
+
+def test_load_model_posts_quoted_id(monkeypatch, clean_env):
+    calls = patch_urlopen(monkeypatch, lambda req: FakeResponse(b'{"status": "ok"}'))
+    assert omlx_api.load_model("org/model", timeout=5) is True
+    req = calls[0]
+    assert req.get_full_url() == "http://localhost:8000/admin/api/models/org%2Fmodel/load"
+    assert req.get_method() == "POST"
+
+
+def test_load_model_reports_failure(monkeypatch, clean_env):
+    patch_urlopen(monkeypatch, _raise(FakeHTTPError(409, b'{"detail": "already loading"}')))
+    assert omlx_api.load_model("a") is False
