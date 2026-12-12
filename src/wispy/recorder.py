@@ -17,6 +17,10 @@ class Recorder:
     start() opens the stream; stop() closes it and returns the concatenated
     capture (or None if nothing was recorded). read_block() lets a caller
     watch blocks as they arrive (used for CLI silence detection).
+
+    Teardown never raises and never loses captured audio: stop() always
+    drains the queue and returns the capture, even if the underlying
+    stream.close() fails (PortAudio errors, aborted streams).
     """
 
     def __init__(self, sample_rate: int = pipeline.SAMPLE_RATE):
@@ -25,19 +29,43 @@ class Recorder:
         self._stream: sd.InputStream | None = None
 
     def start(self) -> None:
-        self._stream = sd.InputStream(
-            samplerate=self.sample_rate, channels=1, dtype="float32",
-            callback=self._on_block,
-        )
-        self._stream.start()
+        try:
+            self._stream = sd.InputStream(
+                samplerate=self.sample_rate, channels=1, dtype="float32",
+                callback=self._on_block,
+            )
+            self._stream.start()
+        except Exception:
+            # A half-open stream must not linger: callers rely on start()
+            # either succeeding or leaving the recorder fully closed.
+            self.abort()
+            raise
 
-    def stop(self) -> np.ndarray | None:
+    def abort(self) -> None:
+        """Close the stream, discarding any captured audio.
+
+        Never raises: callers use this on failure/teardown paths where the
+        stream is already being abandoned.
+        """
         stream, self._stream = self._stream, None
         if stream is not None:
-            stream.close()
-        chunks = []
-        while not self._q.empty():
-            chunks.append(self._q.get_nowait())
+            try:
+                stream.close()
+            except Exception as e:
+                print(f"[audio] stream close failed: {e}", file=sys.stderr)
+
+    def stop(self) -> np.ndarray | None:
+        """Close the stream and return the capture (None if nothing arrived).
+
+        The queue is drained in a finally block, so the captured audio is
+        always recovered even when stream.close() raises.
+        """
+        chunks: list[np.ndarray] = []
+        try:
+            self.abort()
+        finally:
+            while not self._q.empty():
+                chunks.append(self._q.get_nowait())
         if not chunks:
             return None
         return np.concatenate(chunks).flatten()

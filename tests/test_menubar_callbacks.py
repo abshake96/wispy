@@ -158,3 +158,70 @@ def test_edit_callback_opens_editor(app, monkeypatch):
     monkeypatch.setattr(config, "open_in_editor", lambda key: opened.append(key))
     find_item(find_item(app.menu, "Text Processing"), "Edit Vocabulary").callback(None)
     assert opened == ["vocabulary"]
+
+# --- status reconciliation: the icon is a state machine, not a message queue --
+
+import queue
+
+from wispy import main
+
+
+def _set_main_state(monkeypatch, recording=False, jobs=0, worker=False):
+    """Freeze main.py's capture/worker globals to a scripted state."""
+    q: queue.Queue = queue.Queue()
+    for _ in range(jobs):
+        q.put((None, None))
+    monkeypatch.setattr(main, "_job_q", q)
+    monkeypatch.setattr(main, "_recording", recording)
+    monkeypatch.setattr(main, "_worker_active", worker)
+
+
+def test_recording_state_wins_over_queued_message(app, monkeypatch):
+    """The setup flow must never overwrite the status mid-recording: a
+    late-arriving set_idle() (e.g. a background detection thread finishing)
+    loses to the actual capture state."""
+    _set_main_state(monkeypatch, recording=True)
+    app.set_idle()          # queued message: "Ready"
+    app._tick(None)
+    assert app._applied[0] == "recording"
+
+
+def test_queued_job_wins_over_queued_idle(app, monkeypatch):
+    """set_idle must not clear the status while a job is still pending."""
+    _set_main_state(monkeypatch, jobs=1)
+    app.set_idle()
+    app._tick(None)
+    assert app._applied[0] == "transcribing"
+
+
+def test_active_worker_shows_transcribing(app, monkeypatch):
+    _set_main_state(monkeypatch, worker=True)
+    app.set_idle()          # stale queued message from an earlier phase
+    app._tick(None)
+    assert app._applied[0] == "transcribing"
+
+
+def test_error_message_shown_while_idle(app, monkeypatch):
+    _set_main_state(monkeypatch)
+    app.set_error("Paste failed — the transcript never reached the target app")
+    app._tick(None)
+    assert app._applied[0] == "error"
+    assert app._applied[1] == ("Error: Paste failed — the transcript never "
+                               "reached the target app")
+    app.set_idle()
+    app._tick(None)
+    assert app._applied[0] == "idle"
+
+
+def test_idle_state_recovers_from_stuck_busy_icon(app, monkeypatch):
+    """A stuck "Recording…" icon while the globals say otherwise is
+    corrected on the next tick, never left to rot."""
+    _set_main_state(monkeypatch, recording=False, jobs=0, worker=False)
+    app._pending = ("recording", "Recording…")
+    app._tick(None)
+    assert app._applied[0] != "recording"
+    assert app._applied[0] in ("idle", "setup")  # depends on oMLX state
+
+    app._pending = ("transcribing", "Transcribing…")
+    app._tick(None)
+    assert app._applied[0] != "transcribing"

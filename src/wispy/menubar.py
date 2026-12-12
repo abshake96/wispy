@@ -40,6 +40,9 @@ class WispyMenuBar(rumps.App):
 
         # Thread → main-thread handoff: workers only assign these attributes
         # (atomic under CPython); the timer applies them on the next tick.
+        # The queued message only decides NON-BUSY states: the actual
+        # capture/worker state (main.py's globals) is authoritative, so a
+        # late setup-flow set_idle() can't overwrite a live "Recording…".
         self._pending: tuple[str, str] | None = None
         self._applied: tuple[str, str] | None = None
 
@@ -270,13 +273,46 @@ class WispyMenuBar(rumps.App):
     def set_status(self, icon: str, message: str) -> None:
         self._pending = (icon, message)
 
+    def _authoritative(self) -> tuple[str, str] | None:
+        """State implied by the actual capture/worker globals, or None when
+        nothing is in flight.
+
+        These win over queued messages, so a status message can never outlive
+        the state it described (a wedged "Recording…"/"Transcribing…" icon
+        is a lie, never a message that got stuck in the queue)."""
+        from . import main  # lazy: main.py imports this module
+        if main.is_recording():
+            return RECORDING
+        if main.has_pending_work():
+            return TRANSCRIBING
+        return None
+
+    def _desired_state(self) -> tuple[str, str]:
+        """The state the icon should show right now.
+
+        A state machine, not a message queue: the capture/worker globals are
+        authoritative; the queued message only decides the non-busy state.
+        """
+        authoritative = self._authoritative()
+        if authoritative is not None:
+            return authoritative
+        pending = self._pending
+        if pending is not None and pending[0] not in (RECORDING[0], TRANSCRIBING[0]):
+            # Error/setup/idle messages queue as before: the last call wins.
+            return pending
+        status = self._omlx.status
+        if status.server_running and status.model_ready:
+            return IDLE
+        return (SETUP[0], status.message or SETUP[1])
+
     @rumps.timer(0.2)
     def _tick(self, _sender) -> None:
-        if self._pending is not None and self._pending != self._applied:
-            icon_key, message = self._pending
+        desired = self._desired_state()
+        if desired != self._applied:
+            icon_key, message = desired
             self.icon = str(ICON_DIR / f"{icon_key}.png")
             self._status_item.title = message
-            self._applied = self._pending
+            self._applied = desired
             print(f"[ui] {message}", file=sys.stderr, flush=True)
 
     def set_idle(self) -> None:

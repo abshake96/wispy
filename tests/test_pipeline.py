@@ -195,3 +195,57 @@ def test_cleanup_shortening_is_kept():
         cleanup_prompt_template="CLEANUP:",
     )
     assert final == cleaned
+
+# --- request timeout configuration ------------------------------------------
+
+def test_default_timeout_is_bounded_per_phase():
+    """A hung server must not be able to wedge the worker for the old
+    blanket 600s: every phase gets a deliberate, bounded value."""
+    t = pipeline.DEFAULT_TIMEOUT
+    assert t.connect == 5.0    # local server: wrong config fails fast
+    assert t.read == 120.0     # ≫ worst-case legit latency for a ≤30s clip
+    assert t.write == 30.0
+    assert t.pool == 5.0
+    # bounded: no phase can hold the worker anywhere near 20 minutes
+    for value in (t.connect, t.read, t.write, t.pool):
+        assert value is not None and value <= 300
+
+
+def test_client_uses_default_timeout():
+    client = pipeline.OmlxClient(api_key="k")
+    try:
+        t = client._client.timeout
+        assert t.read == 120.0
+        assert t.connect == 5.0
+    finally:
+        client.close()
+
+
+def test_timeout_can_be_overridden():
+    client = pipeline.OmlxClient(api_key="k", timeout=7.0)
+    try:
+        t = client._client.timeout
+        assert (t.connect, t.read, t.write, t.pool) == (7.0, 7.0, 7.0, 7.0)
+    finally:
+        client.close()
+
+
+def test_timeout_is_passed_to_the_http_client(monkeypatch):
+    """The bounded timeout must actually reach the httpx client — a hung
+    server then surfaces as a per-request timeout error the worker turns
+    into an error status, instead of wedging it for ~20 minutes."""
+    captured: dict = {}
+
+    class FakeHttpxClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pipeline.httpx, "Client", FakeHttpxClient)
+    pipeline.OmlxClient(api_key="k")
+
+    t = captured["timeout"]
+    assert (t.read, t.connect, t.write, t.pool) == (120.0, 5.0, 30.0, 5.0)
+    assert all(v is not None for v in (t.read, t.connect, t.write, t.pool))
