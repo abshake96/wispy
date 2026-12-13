@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import urllib.error
-
+import httpx
 import pytest
 
 from wispy import paths
@@ -17,45 +16,35 @@ def config_dir(tmp_path, monkeypatch):
     yield cfg
 
 
-class FakeHTTPError(urllib.error.HTTPError):
-    """Stand-in for an HTTPError with a given status code."""
+def mock_omlx_http(monkeypatch, handler):
+    """Route every omlx_api HTTP call through ``handler`` — no server needed.
 
-    def __init__(self, code, body: bytes = b""):
-        super().__init__("http://x", code, "err", {}, None)
-        self._body = body
+    ``handler`` receives the outgoing ``httpx.Request`` and returns an
+    ``httpx.Response``, or raises an httpx transport error (e.g.
+    ``httpx.ConnectError``) to simulate a down server. Returns the list of
+    captured requests, so tests can assert on method, URL, headers, and body.
 
-    def read(self):
-        return self._body
-
-
-class FakeResponse:
-    """Minimal stand-in for the object urlopen() returns."""
-
-    def __init__(self, body: bytes = b"", status: int = 200):
-        self._body = body
-        self.status = status
-
-    def read(self):
-        return self._body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-
-def patch_urlopen(monkeypatch, handler):
-    """Replace urllib.request.urlopen with `handler(req)` for one test.
-
-    Returns the list of captured Request objects.
+    Only the socket is faked (httpx.MockTransport): the module's real httpx
+    code path runs.
     """
-    import urllib.request
-    calls = []
+    from wispy import omlx_api
 
-    def fake_urlopen(req, timeout=None):
-        calls.append(req)
-        return handler(req)
+    calls: list[httpx.Request] = []
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    def _transport(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return handler(request)
+
+    client = httpx.Client(transport=httpx.MockTransport(_transport))
+    monkeypatch.setattr(omlx_api, "_get_client", lambda: client)
     return calls
+
+
+class FakeClock:
+    """Scripted monotonic clock: tests advance time by assigning .now."""
+
+    def __init__(self, start: float = 0.0):
+        self.now = start
+
+    def monotonic(self):
+        return self.now

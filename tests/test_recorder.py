@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from conftest import FakeClock
 
 from wispy import recorder
 
@@ -101,18 +102,7 @@ def test_failed_start_leaves_no_stream_behind(monkeypatch):
     assert rec._stream is None
 
 
-# --- voice tracking (the missed-key-release watchdog's input) ----------------
-
-
-class FakeClock:
-    """Scripted monotonic clock: tests advance time by assigning .now."""
-
-    def __init__(self, start: float = 0.0):
-        self.now = start
-
-    def monotonic(self):
-        return self.now
-
+# --- voice tracking: the single silence API both the CLI and the app read -----
 
 def _timed_rec(monkeypatch, clock, threshold=0.01):
     monkeypatch.setattr(recorder, "sd", FakeSD(FakeStream()))
@@ -145,3 +135,30 @@ def test_voice_threshold_is_respected(monkeypatch):
     _feed(rec, np.full(16, 0.05, dtype=np.float32))  # 0.05 < 0.1 ⇒ not voice
 
     assert rec.time_since_voice() == 3.0
+
+
+def test_has_heard_voice_tracks_arriving_blocks(monkeypatch):
+    """has_heard_voice() is the single source of truth for "has the mic
+    heard speech?" — set by the first above-threshold block, and never
+    un-set by a later quiet one."""
+    clock = FakeClock()
+    rec = _timed_rec(monkeypatch, clock)
+
+    assert rec.has_heard_voice() is False
+
+    _feed(rec, np.full(16, 0.5, dtype=np.float32))    # loud ⇒ voice heard
+    assert rec.has_heard_voice() is True
+
+    _feed(rec, np.full(16, 0.0001, dtype=np.float32))  # quiet ⇒ still "heard"
+    assert rec.has_heard_voice() is True
+
+
+def test_time_since_voice_measured_from_creation_before_any_speech(monkeypatch):
+    """Before the first voice block the timer grows from the recorder's
+    creation: a capture that has heard nothing ages like silence."""
+    clock = FakeClock(start=5.0)
+    rec = _timed_rec(monkeypatch, clock)  # _opened_at = 5.0
+
+    clock.now = 9.0
+    assert rec.has_heard_voice() is False
+    assert rec.time_since_voice() == 4.0

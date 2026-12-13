@@ -25,6 +25,8 @@ from . import config, pipeline, recorder
 # Recording (Enter or trailing silence to stop)
 # ---------------------------------------------------------------------------
 
+MIN_CAPTURE_S = 2.0   # a capture never ends before this window has run
+
 
 def record(silence_sec: float = 1.5, max_sec: float = 300.0) -> np.ndarray:
     """Record from the default mic; stop on Enter or after trailing silence."""
@@ -44,16 +46,17 @@ def record(silence_sec: float = 1.5, max_sec: float = 300.0) -> np.ndarray:
 
     print("🎙  Recording… press Enter (or wait for silence) to stop.", file=sys.stderr)
     start = time.monotonic()
-    last_speech = 0.0
 
     while not stop.is_set():
-        block = rec.read_block()
-        if block is None:
-            continue
+        # Drain one block per pass. The recorder's own voice tracking is
+        # the single silence rule: stop on a trailing silence longer than
+        # the caller's timeout, but only after the mic has actually heard
+        # speech (a silent room must not end the capture before the first
+        # word) and only past the minimum capture window.
+        rec.read_block()
         elapsed = time.monotonic() - start
-        if float(np.sqrt(np.mean(block**2))) > 0.01:
-            last_speech = elapsed
-        if last_speech and elapsed - last_speech > silence_sec and elapsed > 2.0:
+        if (elapsed > MIN_CAPTURE_S and rec.has_heard_voice()
+                and rec.time_since_voice() > silence_sec):
             break
         if elapsed > max_sec:
             print(f"[warn] hit {max_sec:.0f}s cap", file=sys.stderr)

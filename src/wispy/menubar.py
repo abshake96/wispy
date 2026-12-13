@@ -40,10 +40,17 @@ class WispyMenuBar(rumps.App):
 
         # Thread → main-thread handoff: workers only assign these attributes
         # (atomic under CPython); the timer applies them on the next tick.
-        # The queued message only decides NON-BUSY states: the actual
-        # capture/worker state (main.py's globals) is authoritative, so a
-        # late setup-flow set_idle() can't overwrite a live "Recording…".
+        # Two slots, because busy and non-busy messages follow different
+        # rules — the actual capture/worker state (main.py's globals) is
+        # authoritative, so a late setup-flow set_idle() can't overwrite a
+        # live "Recording…":
+        # - _pending: non-busy messages (error/setup/idle). The last call wins.
+        # - _progress: the latest progress message for a busy state. It renders
+        #   under the authoritative icon, so a pipeline update ("Cleaning
+        #   up…", "Done in 2.1s") is visible while the worker is active
+        #   instead of being filtered out by the state machine.
         self._pending: tuple[str, str] | None = None
+        self._progress: tuple[str, str] | None = None
         self._applied: tuple[str, str] | None = None
 
         self._build_menu()
@@ -271,7 +278,15 @@ class WispyMenuBar(rumps.App):
     # --- Status API (callable from any thread) ----------------------------
 
     def set_status(self, icon: str, message: str) -> None:
-        self._pending = (icon, message)
+        """Accept a status update from any thread.
+
+        Non-busy icons (error/setup/idle) queue: the last call wins. Busy
+        icons (recording/transcribing) update the progress slot, which the
+        state machine renders under the authoritative icon."""
+        if icon in (RECORDING[0], TRANSCRIBING[0]):
+            self._progress = (icon, message)
+        else:
+            self._pending = (icon, message)
 
     def _authoritative(self) -> tuple[str, str] | None:
         """State implied by the actual capture/worker globals, or None when
@@ -282,28 +297,40 @@ class WispyMenuBar(rumps.App):
         is a lie, never a message that got stuck in the queue)."""
         from . import main  # lazy: main.py imports this module
         if main.is_recording():
-            return RECORDING
+            return (RECORDING[0], RECORDING[1])
         if main.has_pending_work():
-            # Queue-aware: a bounded backlog is real state, so the status
-            # line says how much is waiting — an eviction or a slow server
-            # is never invisible behind a bare "Transcribing…".
-            n = main.queued_jobs()
-            if n > 0:
-                return (TRANSCRIBING[0], f"{TRANSCRIBING[1]} ({n} in queue)")
-            return TRANSCRIBING
+            return (TRANSCRIBING[0], TRANSCRIBING[1])
         return None
 
-    def _desired_state(self) -> tuple[str, str]:
-        """The state the icon should show right now.
+    def _busy_message(self, icon: str, default: str) -> str:
+        """The text for a busy state: the latest real progress message wins
+        over the state's default wording.
 
-        A state machine, not a message queue: the capture/worker globals are
-        authoritative; the queued message only decides the non-busy state.
+        Queue-aware on top: a bounded backlog is real state, so the status
+        line says how much is waiting — an eviction or a slow server is
+        never invisible behind a bare "Transcribing…"."""
+        from . import main  # lazy: main.py imports this module
+        progress = self._progress
+        msg = progress[1] if progress is not None and progress[0] == icon else default
+        if icon == TRANSCRIBING[0]:
+            n = main.queued_jobs()
+            if n > 0:
+                msg = f"{msg} ({n} in queue)"
+        return msg
+
+    def _desired_state(self) -> tuple[str, str]:
+        """The state the icon and status line should show right now.
+
+        The capture/worker globals are authoritative for the icon; the text
+        is the latest real progress message under it, so pipeline updates
+        render while the worker is active instead of being filtered out.
         """
         authoritative = self._authoritative()
         if authoritative is not None:
-            return authoritative
+            icon, default_msg = authoritative
+            return (icon, self._busy_message(icon, default_msg))
         pending = self._pending
-        if pending is not None and pending[0] not in (RECORDING[0], TRANSCRIBING[0]):
+        if pending is not None:
             # Error/setup/idle messages queue as before: the last call wins.
             return pending
         status = self._omlx.status

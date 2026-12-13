@@ -1,20 +1,32 @@
 """Single place for talking to the oMLX server.
 
 One base URL (env ``OMLX_BASE_URL``), one API-key resolution (delegates to
-config), one authenticated JSON request helper. Everything oMLX-facing
-(model lists, admin endpoints, chat completions' base URL) derives from here.
+config), one authenticated JSON helper — on the same httpx stack the
+inference path uses, so there is a single HTTP stack with one timeout
+convention and connection pooling for the loopback connection.
 """
 
 from __future__ import annotations
 
-import json
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
+
+import httpx
 
 DEFAULT_HOST = "http://localhost:8000"
 ENV_BASE_URL = "OMLX_BASE_URL"
+
+# One shared client serves all admin/probe traffic: it keeps the connection
+# to the loopback server pooled, while every call site passes its own
+# per-request timeout (a hung server must not freeze the UI thread).
+_client: httpx.Client | None = None
+
+
+def _get_client() -> httpx.Client:
+    global _client
+    if _client is None:
+        _client = httpx.Client()
+    return _client
 
 
 def base_url() -> str:
@@ -32,6 +44,11 @@ def api_key() -> str:
     return config.get_api_key()
 
 
+def _auth_headers() -> dict[str, str]:
+    key = api_key()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def request(method: str, path: str, body: dict | None = None,
             timeout: float = 30) -> dict | None:
     """Authenticated JSON request against the oMLX server.
@@ -39,38 +56,33 @@ def request(method: str, path: str, body: dict | None = None,
     Returns the parsed JSON body on success. On HTTP errors returns
     ``{"error": ...}``; on transport errors returns None. Never raises.
     """
-    headers = {"Content-Type": "application/json"}
-    key = api_key()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(api_url(path), data=data, headers=headers,
-                                 method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
+        resp = _get_client().request(method, api_url(path), json=body,
+                                      headers=_auth_headers(), timeout=timeout)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code >= 400:
         try:
-            return {"error": json.loads(e.read().decode())}
-        except Exception:
-            return {"error": str(e)}
-    except Exception:
+            return {"error": resp.json()}
+        except ValueError:
+            return {"error": resp.text}
+    try:
+        return resp.json()
+    except ValueError:
         return None
 
 
 def ping(timeout: float = 3) -> str:
     """Probe the server. Returns 'down', 'up', or 'up_unauthorized'."""
-    key = api_key()
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    req = urllib.request.Request(api_url("/v1/models"), headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return "up" if resp.status == 200 else "down"
-    except urllib.error.HTTPError as e:
-        # 401 means the server is up but our key is wrong/missing
-        return "up_unauthorized" if e.code == 401 else "down"
-    except Exception:
+        resp = _get_client().get(api_url("/v1/models"),
+                                 headers=_auth_headers(), timeout=timeout)
+    except httpx.HTTPError:
         return "down"
+    if resp.status_code == 401:
+        # 401 means the server is up but our key is wrong/missing
+        return "up_unauthorized"
+    return "up" if resp.status_code == 200 else "down"
 
 
 def model_load_state(model_id: str, timeout: float = 2) -> str:
@@ -99,6 +111,7 @@ def load_model(model_id: str, timeout: float = 300) -> bool:
     (409 'already loading', transport failure) is just False — callers that
     care re-poll with model_load_state().
     """
+    # The id is one path segment: quote it so slashes can't split the path.
     quoted = urllib.parse.quote(model_id, safe="")
     data = request("POST", f"/admin/api/models/{quoted}/load", {},
                   timeout=timeout)

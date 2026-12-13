@@ -159,7 +159,8 @@ def test_edit_callback_opens_editor(app, monkeypatch):
     find_item(find_item(app.menu, "Text Processing"), "Edit Vocabulary").callback(None)
     assert opened == ["vocabulary"]
 
-# --- status reconciliation: the icon is a state machine, not a message queue --
+# --- status reconciliation: the icon is a state machine, the text is the
+#     latest real progress message under it --
 
 import queue
 
@@ -223,15 +224,44 @@ def test_error_message_shown_while_idle(app, monkeypatch):
     assert app._applied[0] == "idle"
 
 
-def test_idle_state_recovers_from_stuck_busy_icon(app, monkeypatch):
-    """A stuck "Recording…" icon while the globals say otherwise is
-    corrected on the next tick, never left to rot."""
-    _set_main_state(monkeypatch, recording=False, jobs=0, worker=False)
-    app._pending = ("recording", "Recording…")
+def test_progress_message_renders_while_worker_active(app, monkeypatch):
+    """The pipeline's own updates must actually render while the worker is
+    active: the busy-state text is the latest progress message (with the
+    queue depth appended), never filtered out by the state machine."""
+    _set_main_state(monkeypatch, jobs=2, worker=True)
+    app.set_status("transcribing", "Cleaning up…")
     app._tick(None)
-    assert app._applied[0] != "recording"
+    assert app._applied[0] == "transcribing"
+    assert app._applied[1] == "Cleaning up… (2 in queue)"
+
+
+def test_progress_message_replaces_default_when_no_backlog(app, monkeypatch):
+    _set_main_state(monkeypatch, jobs=0, worker=True)
+    app.set_status("transcribing", "Done in 2.1s")
+    app._tick(None)
+    assert app._applied[0] == "transcribing"
+    assert app._applied[1] == "Done in 2.1s"
+
+
+def test_progress_message_of_another_icon_never_renders(app, monkeypatch):
+    """Icon and text always agree: a progress message from a different busy
+    state loses to the authoritative state's default wording."""
+    _set_main_state(monkeypatch, recording=True, jobs=0, worker=False)
+    app.set_status("transcribing", "Cleaning up…")  # stale, other icon
+    app._tick(None)
+    assert app._applied == ("recording", "Recording…")
+
+
+def test_idle_state_recovers_from_stuck_busy_message(app, monkeypatch):
+    """A stale busy message from an earlier phase cannot outlive the state
+    it described: once the globals say nothing is in flight, the queued
+    message decides, and the stale one never renders."""
+    _set_main_state(monkeypatch, recording=False, jobs=0, worker=False)
+    app.set_status("recording", "Recording…")  # stale, from an earlier phase
+    app.set_idle()
+    app._tick(None)
     assert app._applied[0] in ("idle", "setup")  # depends on oMLX state
 
-    app._pending = ("transcribing", "Transcribing…")
+    app.set_status("transcribing", "Transcribing…")
     app._tick(None)
-    assert app._applied[0] != "transcribing"
+    assert app._applied[0] in ("idle", "setup")

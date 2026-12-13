@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
 
+import httpx
 import pytest
-from conftest import FakeHTTPError, FakeResponse, patch_urlopen
+from conftest import mock_omlx_http
 
 from wispy import config, omlx_api, omlx_manager
 
@@ -22,29 +22,33 @@ def manager(monkeypatch, config_dir):
 
 # --- server detection ---------------------------------------------------------
 
-def test_ping_server_running(monkeypatch, manager):
-    patch_urlopen(monkeypatch, lambda req: FakeResponse(b"{}", 200))
-    assert manager._ping_server() is True
-
-
 def _raise(exc):
     def handler(req):
         raise exc
     return handler
 
 
+def _resp(status: int, payload: dict) -> httpx.Response:
+    return httpx.Response(status, json=payload)
+
+
+def test_ping_server_running(monkeypatch, manager):
+    mock_omlx_http(monkeypatch, lambda req: _resp(200, {}))
+    assert manager._ping_server() is True
+
+
 def test_ping_server_401_counts_as_running(monkeypatch, manager):
-    patch_urlopen(monkeypatch, _raise(FakeHTTPError(401)))
+    mock_omlx_http(monkeypatch, lambda req: _resp(401, {"error": "bad key"}))
     assert manager._ping_server() is True
 
 
 def test_ping_server_connection_refused(monkeypatch, manager):
-    patch_urlopen(monkeypatch, _raise(OSError("refused")))
+    mock_omlx_http(monkeypatch, _raise(httpx.ConnectError("refused")))
     assert manager._ping_server() is False
 
 
 def test_ping_server_500_is_not_running(monkeypatch, manager):
-    patch_urlopen(monkeypatch, _raise(FakeHTTPError(500)))
+    mock_omlx_http(monkeypatch, lambda req: _resp(500, {"error": "boom"}))
     assert manager._ping_server() is False
 
 
@@ -146,19 +150,19 @@ def test_ensure_server_no_cli_fails(manager, monkeypatch):
 # --- model availability -------------------------------------------------------------
 
 def test_check_model_available_true(monkeypatch, manager):
-    body = json.dumps({"models": [{"id": omlx_manager.DEFAULT_MODEL_ID}]}).encode()
-    patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
+    mock_omlx_http(monkeypatch,
+                   lambda req: _resp(200, {"models": [{"id": omlx_manager.DEFAULT_MODEL_ID}]}))
     assert manager._check_model_available() is True
 
 
 def test_check_model_available_false(monkeypatch, manager):
-    body = json.dumps({"models": [{"id": "some-other-model"}]}).encode()
-    patch_urlopen(monkeypatch, lambda req: FakeResponse(body))
+    mock_omlx_http(monkeypatch,
+                   lambda req: _resp(200, {"models": [{"id": "some-other-model"}]}))
     assert manager._check_model_available() is False
 
 
 def test_check_model_available_http_error(monkeypatch, manager):
-    patch_urlopen(monkeypatch, _raise(OSError("boom")))
+    mock_omlx_http(monkeypatch, _raise(httpx.ConnectError("boom")))
     assert manager._check_model_available() is False
 
 

@@ -11,9 +11,10 @@ import sounddevice as sd
 
 from . import pipeline
 
-# Block-RMS threshold above which a block counts as "speech" (used by the
-# voice tracker the app's missed-key-release watchdog reads). Single source
-# of truth: main.py's whole-capture silence gate reads this too.
+# Block-RMS threshold above which a block counts as "speech". Single source
+# of truth for the silence rule: the per-block voice tracking, the CLI's
+# pull-loop, the app's watchdog, and main.py's whole-capture gate all read
+# this constant.
 SPEECH_RMS = 0.01
 
 
@@ -28,21 +29,30 @@ class Recorder:
     drains the queue and returns the capture, even if the underlying
     stream.close() fails (PortAudio errors, aborted streams).
 
-    Voice tracking: every arriving block is measured, and time_since_voice()
-    reports how long the mic has heard nothing above SPEECH_RMS — the app's
-    missed-key-release watchdog uses this to end a capture that has gone
-    quiet. Callers that don't need it (the CLI) simply never read it.
+    Voice tracking: every arriving block is measured, and the recorder is
+    the single silence API both consumers read: has_heard_voice() answers
+    "has the mic heard speech?" and time_since_voice() how long the mic has
+    heard nothing above SPEECH_RMS. The CLI's pull-loop ends a capture on a
+    trailing silence; the app's missed-key-release watchdog uses the same
+    tracking to end a capture that has gone quiet.
     """
 
     def __init__(self, sample_rate: int = pipeline.SAMPLE_RATE):
         self.sample_rate = sample_rate
         self._q: queue.Queue = queue.Queue()
         self._stream: sd.InputStream | None = None
-        self._last_voice = time.monotonic()
+        self._opened_at = time.monotonic()
+        self._last_voice: float | None = None
+
+    def has_heard_voice(self) -> bool:
+        """True once an arriving block has measured at least SPEECH_RMS."""
+        return self._last_voice is not None
 
     def time_since_voice(self) -> float:
-        """Seconds since the last block that counted as speech (>= SPEECH_RMS)."""
-        return time.monotonic() - self._last_voice
+        """Seconds since the last block that counted as speech (>= SPEECH_RMS);
+        seconds since the recorder was created while the mic has heard none."""
+        last = self._last_voice if self._last_voice is not None else self._opened_at
+        return time.monotonic() - last
 
     def start(self) -> None:
         try:
