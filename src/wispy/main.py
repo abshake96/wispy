@@ -46,8 +46,9 @@ _pending_context: dict | None = None  # AX snapshot from key-down (see _start_re
 _recorder: recorder.Recorder | None = None
 _recording = False
 _recording_handoff = False   # True from capture stop until the audio is queued
+_transcribing_handoff = False  # True once speech is approved for transcription
 _worker_active = False       # True between dequeuing a job and its status flip
-_rec_lock = threading.Lock()
+_rec_lock = threading.RLock()  # serialize start/stop/finish across key/timer threads
 _controller = keyboard.Controller()
 _menubar: menubar.WispyMenuBar | None = None
 _cap_timer: threading.Timer | None = None
@@ -79,7 +80,9 @@ def _error_text(e: BaseException) -> str:
     return text if text else f"{type(e).__name__} (no details)"
 
 
-def _stop_recording(*, handoff: bool = False) -> tuple[np.ndarray | None, dict | None, bool] | object:
+def _stop_recording(
+    *, handoff: bool = False
+) -> tuple[np.ndarray | None, dict | None, bool] | object:
     """Stop the capture, cancel the cap timer, and snapshot the pending
     context; return samples, context, and whether any block counted as voice,
     or the _STOPPED_ELSEWHERE sentinel when recording was already stopped.
@@ -91,12 +94,13 @@ def _stop_recording(*, handoff: bool = False) -> tuple[np.ndarray | None, dict |
     pending until the caller queues the captured audio, preventing an idle
     menu frame between recording and transcription.
     """
-    global _recorder, _recording, _recording_handoff
+    global _recorder, _recording, _recording_handoff, _transcribing_handoff
     global _cap_timer, _watchdog_timer, _pending_context
     with _rec_lock:
         rec, was_recording = _recorder, _recording
         if was_recording:
             _recording_handoff = handoff
+            _transcribing_handoff = False
         _recorder, _recording = None, False
         pending = _pending_context
         _pending_context = None
@@ -115,12 +119,16 @@ def _stop_recording(*, handoff: bool = False) -> tuple[np.ndarray | None, dict |
                 except Exception:
                     traceback.print_exc()
             return _STOPPED_ELSEWHERE
+        # Drain first: a callback can arrive while stop() closes the stream.
+        # Checking voice afterward includes that final block instead of
+        # skipping speech based on a stale pre-stop flag.
+        samples = rec.stop() if rec is not None else None
         heard_voice = True  # compatibility fallback for older recorder doubles
         if rec is not None:
             has_voice = getattr(rec, "has_heard_voice", None)
             if callable(has_voice):
                 heard_voice = has_voice()
-        return (rec.stop() if rec is not None else None), pending, heard_voice
+        return samples, pending, heard_voice
 
 
 def _start_recording() -> None:
@@ -177,32 +185,36 @@ def _finish_recording() -> None:
 
     Shared by key-release and the max-duration cap, so hitting the cap
     doesn't discard the recording or wedge the icon on "Recording…".
-    The handoff flag bridges the stop-to-enqueue gap: the menubar sees
-    pending transcription work instead of briefly rendering static idle.
+    The lifecycle lock keeps start/stop/finish operations serialized. The
+    handoff flags bridge the stop-to-enqueue gap without exposing idle or a
+    premature transcription state while the voice decision is pending.
     """
-    global _recording_handoff
-    try:
-        result = _stop_recording(handoff=True)
-    except Exception:
-        with _rec_lock:
+    global _recording_handoff, _transcribing_handoff
+    with _rec_lock:
+        try:
+            result = _stop_recording(handoff=True)
+        except Exception:
             _recording_handoff = False
-        raise
-    if result is _STOPPED_ELSEWHERE:
-        # Cap timer and key release raced; the winner owns the status
-        # transition — don't flip the icon under it or clear its handoff.
-        return
-    samples, ctx, heard_voice = result  # type: ignore[misc]
-    try:
-        if samples is None or not heard_voice or float(np.sqrt(np.mean(samples**2))) < recorder.SPEECH_RMS:
-            print("[ptt] no speech — skipped", flush=True)
-            _menubar.set_idle()
+            _transcribing_handoff = False
+            raise
+        if result is _STOPPED_ELSEWHERE:
+            # Another lifecycle path owns the stop; don't clear its handoff.
             return
-        _menubar.set_transcribing()
-        _enqueue_job(samples, ctx)
-        print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
-    finally:
-        with _rec_lock:
+        samples, ctx, heard_voice = result  # type: ignore[misc]
+        try:
+            if samples is None or not heard_voice or float(np.sqrt(np.mean(samples**2))) < recorder.SPEECH_RMS:
+                print("[ptt] no speech — skipped", flush=True)
+                _recording_handoff = False
+                _transcribing_handoff = False
+                _menubar.set_idle()
+                return
+            _transcribing_handoff = True
+            _menubar.set_transcribing()
+            _enqueue_job(samples, ctx)
+            print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
+        finally:
             _recording_handoff = False
+            _transcribing_handoff = False
 
 
 def _enqueue_job(samples: np.ndarray, ctx: dict | None) -> None:
@@ -295,10 +307,15 @@ def is_recording() -> bool:
     return _recording
 
 
+def is_recording_handoff() -> bool:
+    """True while capture is stopping but the voice decision is pending."""
+    return _recording_handoff and not _transcribing_handoff
+
+
 def has_pending_work() -> bool:
     """True while a transcription job is queued/running or recording is
     handing off — i.e. the user has not yet been shown its result."""
-    return _recording_handoff or not _job_q.empty() or _worker_active
+    return _recording_handoff or _transcribing_handoff or not _job_q.empty() or _worker_active
 
 
 def queued_jobs() -> int:
@@ -399,10 +416,13 @@ def _worker() -> None:
 
 def _shutdown() -> None:
     """Quit cleanup: never orphan an open stream or client on the way out."""
-    global _recorder, _recording, _cap_timer, _watchdog_timer, _client, _client_key
+    global _recorder, _recording, _recording_handoff, _transcribing_handoff
+    global _cap_timer, _watchdog_timer, _client, _client_key
     with _rec_lock:
         rec, _recorder = _recorder, None
         _recording = False
+        _recording_handoff = False
+        _transcribing_handoff = False
         if _cap_timer is not None:
             _cap_timer.cancel()
             _cap_timer = None

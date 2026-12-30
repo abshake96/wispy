@@ -88,6 +88,7 @@ def flow(monkeypatch):
     monkeypatch.setattr(main, "_recorder", None)
     monkeypatch.setattr(main, "_recording", False)
     monkeypatch.setattr(main, "_recording_handoff", False)
+    monkeypatch.setattr(main, "_transcribing_handoff", False)
     monkeypatch.setattr(main, "_worker_active", False)
     monkeypatch.setattr(main, "_cap_timer", None)
     monkeypatch.setattr(main, "_watchdog_timer", None)
@@ -163,7 +164,27 @@ def test_finish_recording_marks_handoff_before_enqueue(flow, monkeypatch):
 
     assert q.qsize() == 1
     assert main._recording_handoff is False
+    assert main._transcribing_handoff is False
     assert main.has_pending_work() is True
+
+
+def test_voice_arriving_during_stop_is_not_dropped(flow, monkeypatch):
+    mb, q = flow
+
+    class LateVoiceRecorder(FakeRecorder):
+        def stop(self):
+            # Simulate a loud callback arriving while stop() drains the queue.
+            self._heard_voice = True
+            return super().stop()
+
+    rec = LateVoiceRecorder(_speech(), heard_voice=False)
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._finish_recording()
+
+    assert q.qsize() == 1
+    assert mb.calls == ["transcribing"]
 
 
 def test_silence_is_skipped(flow, monkeypatch):
