@@ -22,13 +22,14 @@ def test_all_states_have_icons():
 
 
 def test_icons_are_thresholded_binary():
-    """Threshold filter guarantee: every pixel is either fully opaque white
-    or fully transparent — no in-between grays."""
+    """Static fallback icons are binary; waveform frames may be anti-aliased."""
     import zlib
 
     from wispy import menubar
 
     for path in sorted(menubar.ICON_DIR.glob("*.png")):
+        if "_" in path.stem:
+            continue  # waveform frames use anti-aliased alpha
         data = path.read_bytes()
         # parse single IDAT chunk
         pos = 8
@@ -45,5 +46,5 @@ def test_icons_are_thresholded_binary():
             row = raw[y * 97 + 1:(y + 1) * 97]
             for x in range(24):
                 px = row[x * 4:(x + 1) * 4]
-                assert px in (b"\xff\xff\xff\xff", b"\x00\x00\x00\x00"), \
+                assert px in (b"\xff\xff\xff\xff", b"\xff\x00\x00\xff", b"\x00\x00\x00\x00"), \
                     f"{path.name} pixel ({x},{y}) not binary: {px!r}"

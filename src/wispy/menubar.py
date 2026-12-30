@@ -5,8 +5,11 @@ a rumps timer on the main run loop applies them. Menu editors just open the
 plain-text config files in the default editor (see config.py) — no custom
 dialog code.
 
-Icons are thresholded white-on-transparent PNGs (tools/make_icons.py) loaded
-as template images, so macOS renders them correctly in light/dark menu bars.
+Icons are PNGs. Static fallbacks are binary-alpha; waveform frames use
+anti-aliased RGBA for smooth edges. White idle frames and static fallbacks use
+template images for light/dark menu bars; red recording and golden transcription
+frames use template=False. Both busy states share a 12-frame phase and advance
+on a separate 0.1s timer; recording runs at 10 fps and transcription at 5 fps.
 """
 
 from __future__ import annotations
@@ -21,20 +24,59 @@ import rumps
 from . import config, omlx_api, omlx_manager
 
 ICON_DIR = Path(__file__).parent / "icons"
+TICK_INTERVAL_S = 0.2  # existing status/state-machine timer
+WAVEFORM_TICK_INTERVAL_S = 0.1  # separate timer: recording 10 fps, transcription 5 fps
 
-# Status states: (icon name under icons/, status line). Each state maps to a
-# distinct portfolio pixel-art icon: robot (idle) / mic (recording) /
-# chip (transcribing) / bug (error) / gear (setup).
+# Waveform frame counts. Idle is one static W spline for low power use;
+# both busy states share twelve frames for exact phase continuity in either
+# direction. Error/setup stay static.
+FRAME_COUNTS = {
+    "idle": 1,
+    "recording": 12,
+    "transcribing": 12,
+    "error": 1,
+    "setup": 1,
+}
+
+FRAME_STRIDES = {
+    "idle": 1,
+    "recording": 1,
+    "transcribing": 2,  # 12-frame phase at 5 fps
+    "error": 1,
+    "setup": 1,
+}
+
+# Red recording and golden transcription frames stay colored; white frames use
+# template mode for visibility in both light and dark menu bars.
+TEMPLATE_BY_STATE = {
+    "idle": True,
+    "recording": False,
+    "transcribing": False,  # golden-yellow frames stay colored
+    "error": True,
+    "setup": True,
+}
+
+
+def _frame_path(icon_key: str, frame: int) -> Path:
+    path = ICON_DIR / f"{icon_key}_{frame}.png"
+    if path.exists():
+        return path
+    return ICON_DIR / f"{icon_key}.png"
+
+
+# Status states: (icon name under icons/, status line). Waveforms are used for
+# idle / recording / transcribing; error and setup keep static fallback icons.
 IDLE = ("idle", "Ready — hold Right Option to dictate")
 RECORDING = ("recording", "Recording…")
 TRANSCRIBING = ("transcribing", "Transcribing…")
 ERROR = ("error", "Error — see last status")
 SETUP = ("setup", "Setup required")
+BUSY_WAVEFORM_STATES = (RECORDING[0], TRANSCRIBING[0])
 
 
 class WispyMenuBar(rumps.App):
     def __init__(self) -> None:
-        super().__init__(name="Wispy", title="", icon=str(ICON_DIR / "idle.png"),
+        super().__init__(name="Wispy", title="", icon=str(_frame_path("idle", 0)),
                          template=True, quit_button="Quit")
         self._omlx = omlx_manager.OmlxManager()
 
@@ -52,6 +94,11 @@ class WispyMenuBar(rumps.App):
         self._pending: tuple[str, str] | None = None
         self._progress: tuple[str, str] | None = None
         self._applied: tuple[str, str] | None = None
+        # Animation state is separate from the authoritative status state so
+        # progress-message changes do not unnecessarily restart the waveform.
+        self._frame_icon: str | None = None
+        self._frame_index = 0
+        self._frame_ticks = 0
 
         self._build_menu()
 
@@ -296,7 +343,7 @@ class WispyMenuBar(rumps.App):
         the state it described (a wedged "Recording…"/"Transcribing…" icon
         is a lie, never a message that got stuck in the queue)."""
         from . import main  # lazy: main.py imports this module
-        if main.is_recording():
+        if main.is_recording() or main.is_recording_handoff():
             return (RECORDING[0], RECORDING[1])
         if main.has_pending_work():
             return (TRANSCRIBING[0], TRANSCRIBING[1])
@@ -338,15 +385,41 @@ class WispyMenuBar(rumps.App):
             return IDLE
         return (SETUP[0], status.message or SETUP[1])
 
-    @rumps.timer(0.2)
+    @rumps.timer(TICK_INTERVAL_S)
     def _tick(self, _sender) -> None:
         desired = self._desired_state()
+        icon_key, message = desired
         if desired != self._applied:
-            icon_key, message = desired
-            self.icon = str(ICON_DIR / f"{icon_key}.png")
             self._status_item.title = message
             self._applied = desired
             print(f"[ui] {message}", file=sys.stderr, flush=True)
+        if icon_key != self._frame_icon:
+            previous = self._frame_icon
+            self._frame_icon = icon_key
+            # A busy-to-busy handoff preserves the shared 12-frame phase in
+            # either direction. Entering/leaving busy states starts fresh.
+            if (previous not in BUSY_WAVEFORM_STATES
+                    or icon_key not in BUSY_WAVEFORM_STATES):
+                self._frame_index = 0
+                self._frame_ticks = 0
+            if self.template != TEMPLATE_BY_STATE[icon_key]:
+                self.template = TEMPLATE_BY_STATE[icon_key]
+        frame_path = str(_frame_path(icon_key, self._frame_index))
+        if self.icon != frame_path:
+            self.icon = frame_path
+
+    @rumps.timer(WAVEFORM_TICK_INTERVAL_S)
+    def _animate_waveform(self, _sender) -> None:
+        """Advance the shared 12-frame phase: recording 10 fps, transcription 5 fps."""
+        if self._frame_icon not in BUSY_WAVEFORM_STATES:
+            return
+        self._frame_ticks += 1
+        if self._frame_ticks >= FRAME_STRIDES[self._frame_icon]:
+            self._frame_ticks = 0
+            self._frame_index = (self._frame_index + 1) % FRAME_COUNTS[self._frame_icon]
+        frame_path = str(_frame_path(self._frame_icon, self._frame_index))
+        if self.icon != frame_path:
+            self.icon = frame_path
 
     def set_idle(self) -> None:
         self.set_status(*IDLE)

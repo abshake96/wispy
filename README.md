@@ -30,11 +30,16 @@ API key resolution order: `$OMLX_API_KEY` → menu-editable config file →
 uv run wispy-app
 ```
 
-- Menu-bar icon: thresholded white template images (auto-invert for dark
-  mode), one per state — robot (idle), mic (recording), chip (transcribing),
-  bug (error), gear (setup). All use the portfolio pixel-art icons in their
-  native line-art form. Sourced from `design/icons-src/`, normalized to
-  24×24. Regenerate with `uv run python tools/make_icons.py`.
+- Menu-bar icons: minimal 24×24 W-spline waveforms with 3-pixel anti-aliased
+  strokes — static white idle for low power use, 12-frame red recording at
+  10 fps, and a 12-frame golden-yellow traveling transcription wave at 5 fps.
+  Both busy states share one continuous phase in either direction, with no idle
+  gap during the handoff.
+  Error and setup keep static fallbacks. Customize the
+  control points with the offline `tools/waveform_editor.html` (JSON
+  import/export), then regenerate with
+  `uv run python tools/make_waveform_icons.py --spline tools/waveform_spline.json`.
+  Static fallbacks use `uv run python tools/make_icons.py`.
 - Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped
