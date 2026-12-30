@@ -121,6 +121,10 @@ class OmlxClient:
         self._client.close()
 
 
+class EmptyTranscriptionError(RuntimeError):
+    """The model returned no text; the app can skip without pasting."""
+
+
 def transcribe_and_cleanup(
     audio_b64: str,
     *,
@@ -151,7 +155,7 @@ def transcribe_and_cleanup(
                       audio_b64, max_tokens=max_tokens)
     t1 = time.monotonic()
     if not raw:
-        raise RuntimeError("Model returned an empty transcription — check the audio.")
+        raise EmptyTranscriptionError("Model returned an empty transcription — check the audio.")
     if not do_cleanup:
         return raw, raw
 

@@ -17,9 +17,10 @@ from wispy import main
 
 
 class FakeRecorder:
-    def __init__(self, samples, voice_age=0.0):
+    def __init__(self, samples, voice_age=0.0, heard_voice=True):
         self._samples = samples
         self._voice_age = voice_age  # seconds since the last "speech" block
+        self._heard_voice = heard_voice
         self.started = False
         self.stopped = False
 
@@ -32,6 +33,9 @@ class FakeRecorder:
 
     def time_since_voice(self):
         return self._voice_age
+
+    def has_heard_voice(self):
+        return self._heard_voice
 
 
 class FakeTimer:
@@ -83,6 +87,7 @@ def flow(monkeypatch):
     monkeypatch.setattr(main, "_job_q", q)
     monkeypatch.setattr(main, "_recorder", None)
     monkeypatch.setattr(main, "_recording", False)
+    monkeypatch.setattr(main, "_recording_handoff", False)
     monkeypatch.setattr(main, "_worker_active", False)
     monkeypatch.setattr(main, "_cap_timer", None)
     monkeypatch.setattr(main, "_watchdog_timer", None)
@@ -141,9 +146,42 @@ def test_key_release_queues_speech(flow, monkeypatch):
     assert mb.calls == ["transcribing"]
 
 
+def test_finish_recording_marks_handoff_before_enqueue(flow, monkeypatch):
+    mb, q = flow
+    rec = FakeRecorder(_speech())
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    def set_transcribing():
+        # The stop has cleared _recording, but the handoff must still count
+        # as pending work until this audio is enqueued.
+        assert main.has_pending_work() is True
+        mb.calls.append("transcribing")
+
+    monkeypatch.setattr(mb, "set_transcribing", set_transcribing)
+    main._finish_recording()
+
+    assert q.qsize() == 1
+    assert main._recording_handoff is False
+    assert main.has_pending_work() is True
+
+
 def test_silence_is_skipped(flow, monkeypatch):
     mb, q = flow
     rec = FakeRecorder(np.full(1600, 0.0001, dtype=np.float32))  # below RMS gate
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+
+    main._finish_recording()
+
+    assert q.empty()
+    assert mb.calls == ["idle"]
+    assert main._recording is False
+
+
+def test_no_voice_is_skipped_even_with_loud_samples(flow, monkeypatch):
+    mb, q = flow
+    rec = FakeRecorder(np.full(1600, 0.5, dtype=np.float32), heard_voice=False)
     monkeypatch.setattr(main, "_recorder", rec)
     monkeypatch.setattr(main, "_recording", True)
 
@@ -420,6 +458,22 @@ def test_pipeline_exception_sets_error(flow, monkeypatch, config_dir):
     _run_worker_once(q, mb)
 
     assert mb.calls == [("error", "server hung up")]
+
+
+def test_empty_transcription_skips_without_paste(flow, monkeypatch, config_dir):
+    mb, q = flow
+    _stub_pipeline(monkeypatch, None)
+
+    def empty(*a, **kw):
+        raise main.pipeline.EmptyTranscriptionError("empty transcription")
+
+    monkeypatch.setattr(main.pipeline, "transcribe_and_cleanup", empty)
+    q.put((np.full(160, 0.5, dtype=np.float32), None))
+
+    _run_worker_once(q, mb)
+
+    assert mb.calls == ["idle"]
+    assert main._worker_active is False
 
 
 def test_state_accessors_track_actual_state(flow, monkeypatch):

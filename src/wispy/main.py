@@ -45,6 +45,7 @@ _job_q: queue.Queue = queue.Queue()
 _pending_context: dict | None = None  # AX snapshot from key-down (see _start_recording)
 _recorder: recorder.Recorder | None = None
 _recording = False
+_recording_handoff = False   # True from capture stop until the audio is queued
 _worker_active = False       # True between dequeuing a job and its status flip
 _rec_lock = threading.Lock()
 _controller = keyboard.Controller()
@@ -78,19 +79,24 @@ def _error_text(e: BaseException) -> str:
     return text if text else f"{type(e).__name__} (no details)"
 
 
-def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
+def _stop_recording(*, handoff: bool = False) -> tuple[np.ndarray | None, dict | None, bool] | object:
     """Stop the capture, cancel the cap timer, and snapshot the pending
-    context; return the recorded samples together with the context, or the
-    _STOPPED_ELSEWHERE sentinel when the recording was already stopped.
+    context; return samples, context, and whether any block counted as voice,
+    or the _STOPPED_ELSEWHERE sentinel when recording was already stopped.
 
     The context snapshot is taken together with the state flip, under the
     same lock: key-release and the cap timer both run here, and the
     snapshot must belong to the enqueued job, never to whatever a later
-    key-press has written in the meantime.
+    key-press has written in the meantime. ``handoff=True`` keeps work marked
+    pending until the caller queues the captured audio, preventing an idle
+    menu frame between recording and transcription.
     """
-    global _recorder, _recording, _cap_timer, _watchdog_timer, _pending_context
+    global _recorder, _recording, _recording_handoff
+    global _cap_timer, _watchdog_timer, _pending_context
     with _rec_lock:
         rec, was_recording = _recorder, _recording
+        if was_recording:
+            _recording_handoff = handoff
         _recorder, _recording = None, False
         pending = _pending_context
         _pending_context = None
@@ -109,7 +115,12 @@ def _stop_recording() -> tuple[np.ndarray | None, dict | None] | object:
                 except Exception:
                     traceback.print_exc()
             return _STOPPED_ELSEWHERE
-        return (rec.stop() if rec is not None else None), pending
+        heard_voice = True  # compatibility fallback for older recorder doubles
+        if rec is not None:
+            has_voice = getattr(rec, "has_heard_voice", None)
+            if callable(has_voice):
+                heard_voice = has_voice()
+        return (rec.stop() if rec is not None else None), pending, heard_voice
 
 
 def _start_recording() -> None:
@@ -166,20 +177,32 @@ def _finish_recording() -> None:
 
     Shared by key-release and the max-duration cap, so hitting the cap
     doesn't discard the recording or wedge the icon on "Recording…".
+    The handoff flag bridges the stop-to-enqueue gap: the menubar sees
+    pending transcription work instead of briefly rendering static idle.
     """
-    result = _stop_recording()
+    global _recording_handoff
+    try:
+        result = _stop_recording(handoff=True)
+    except Exception:
+        with _rec_lock:
+            _recording_handoff = False
+        raise
     if result is _STOPPED_ELSEWHERE:
         # Cap timer and key release raced; the winner owns the status
-        # transition — don't flip the icon under it.
+        # transition — don't flip the icon under it or clear its handoff.
         return
-    samples, ctx = result  # type: ignore[misc]
-    if samples is None or float(np.sqrt(np.mean(samples**2))) < recorder.SPEECH_RMS:
-        print("[ptt] no speech — skipped", flush=True)
-        _menubar.set_idle()
-        return
-    _menubar.set_transcribing()
-    _enqueue_job(samples, ctx)
-    print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
+    samples, ctx, heard_voice = result  # type: ignore[misc]
+    try:
+        if samples is None or not heard_voice or float(np.sqrt(np.mean(samples**2))) < recorder.SPEECH_RMS:
+            print("[ptt] no speech — skipped", flush=True)
+            _menubar.set_idle()
+            return
+        _menubar.set_transcribing()
+        _enqueue_job(samples, ctx)
+        print(f"[ptt] queued {len(samples) / SAMPLE_RATE:.1f}s of audio", flush=True)
+    finally:
+        with _rec_lock:
+            _recording_handoff = False
 
 
 def _enqueue_job(samples: np.ndarray, ctx: dict | None) -> None:
@@ -273,9 +296,9 @@ def is_recording() -> bool:
 
 
 def has_pending_work() -> bool:
-    """True while a transcription job is queued or running — i.e. the user
-    has not yet been shown its result."""
-    return not _job_q.empty() or _worker_active
+    """True while a transcription job is queued/running or recording is
+    handing off — i.e. the user has not yet been shown its result."""
+    return _recording_handoff or not _job_q.empty() or _worker_active
 
 
 def queued_jobs() -> int:
@@ -364,6 +387,9 @@ def _worker() -> None:
         _worker_active = True
         try:
             _run_job(samples, ctx)
+        except pipeline.EmptyTranscriptionError:
+            print("[pipe] empty transcription — skipped; no paste", flush=True)
+            _menubar.set_idle()
         except Exception as e:
             traceback.print_exc()
             _menubar.set_error(_error_text(e))
