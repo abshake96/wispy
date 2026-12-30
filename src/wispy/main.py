@@ -47,8 +47,10 @@ _recorder: recorder.Recorder | None = None
 _recording = False
 _recording_handoff = False   # True from capture stop until the audio is queued
 _transcribing_handoff = False  # True once speech is approved for transcription
+_recording_generation = 0      # Invalidates callbacks from an earlier capture
 _worker_active = False       # True between dequeuing a job and its status flip
 _rec_lock = threading.RLock()  # serialize start/stop/finish across key/timer threads
+_job_condition = threading.Condition(_rec_lock)  # atomic dequeue + active transition
 _controller = keyboard.Controller()
 _menubar: menubar.WispyMenuBar | None = None
 _cap_timer: threading.Timer | None = None
@@ -132,7 +134,8 @@ def _stop_recording(
 
 
 def _start_recording() -> None:
-    global _recorder, _recording, _cap_timer, _watchdog_timer, _pending_context
+    global _recorder, _recording, _recording_generation
+    global _cap_timer, _watchdog_timer, _pending_context
     error: Exception | None = None
     with _rec_lock:
         if _recording:
@@ -151,16 +154,23 @@ def _start_recording() -> None:
         except Exception as e:
             error = e
         else:
+            _recording_generation += 1
+            generation = _recording_generation
             _recorder, _recording = rec, True
             # Start the cap timer BEFORE capture: if capture ever raised (its
             # contract says it never does), the timer still recovers the state
-            # instead of wedging the PTT key until release.
-            _cap_timer = threading.Timer(MAX_SECONDS, _on_max_duration)
+            # instead of wedging the PTT key until release. The generation
+            # makes an already-running stale callback a no-op.
+            _cap_timer = threading.Timer(
+                MAX_SECONDS, lambda: _on_max_duration(generation)
+            )
             _cap_timer.start()
             # Silence watchdog: own Timer chain, independent of the pynput
             # listener, so a missed key-release (or a dead listener thread)
             # can't leave the mic open until the 30s cap.
-            _watchdog_timer = threading.Timer(WATCHDOG_INTERVAL_S, _watchdog_tick)
+            _watchdog_timer = threading.Timer(
+                WATCHDOG_INTERVAL_S, lambda: _watchdog_tick(generation)
+            )
             _watchdog_timer.start()
             _pending_context = (
                 context.capture_context() if config.context_enabled() else None
@@ -224,49 +234,60 @@ def _enqueue_job(samples: np.ndarray, ctx: dict | None) -> None:
     The backlog is bounded so a slow/hung oMLX server can't grow it without
     limit (memory + wait time). Eviction keeps the newest dictation — the
     user is speaking now, so the newest capture is the one that matters;
-    evictions are logged, never silent.
+    evictions are logged, never silent. The condition makes insertion and
+    worker wakeup atomic with the lifecycle lock.
     """
-    while _job_q.qsize() >= MAX_QUEUED_JOBS:
-        try:
-            _job_q.get_nowait()
-        except queue.Empty:
-            break
-        print("[ptt] queue full — evicted the oldest queued dictation",
-              file=sys.stderr, flush=True)
-    _job_q.put((samples, ctx))
+    with _job_condition:
+        while _job_q.qsize() >= MAX_QUEUED_JOBS:
+            try:
+                _job_q.get_nowait()
+            except queue.Empty:
+                break
+            print("[ptt] queue full — evicted the oldest queued dictation",
+                  file=sys.stderr, flush=True)
+        _job_q.put((samples, ctx))
+        _job_condition.notify()
 
 
-def _watchdog_tick() -> None:
-    """One silence check on the watchdog chain: end the capture when the mic
-    has heard pure silence for SILENCE_TIMEOUT_S.
+def _watchdog_tick(generation: int | None = None) -> None:
+    """Run one generation-guarded silence check on the watchdog chain.
 
     The primary stop signal is key-release; this is the backstop for when
     that event is missed (focus change, disabled event tap, dead listener
     thread) — the same trailing-silence rule the CLI record() uses, at a
     conservative timeout so a long thinking pause mid-sentence doesn't cut
-    a dictation short.
+    a dictation short. Holding the lifecycle lock through the decision and
+    finish prevents a stale callback from stopping a newer capture.
     """
     global _watchdog_timer
     with _rec_lock:
-        stop = False
-        if _recording and _recorder is not None:
-            stop = _recorder.time_since_voice() >= SILENCE_TIMEOUT_S
-            # Reschedule while still recording: the state flip and the
-            # cancel both happen under this lock, so the chain can't
-            # outlive the recording or be orphaned by a race.
-            _watchdog_timer = threading.Timer(WATCHDOG_INTERVAL_S, _watchdog_tick)
-            _watchdog_timer.start()
-        else:
+        if generation is not None and generation != _recording_generation:
+            return
+        if not _recording or _recorder is None:
             _watchdog_timer = None
-    if stop:
+            return
+        if _recorder.time_since_voice() < SILENCE_TIMEOUT_S:
+            # Reschedule only for the current capture generation.
+            _watchdog_timer = threading.Timer(
+                WATCHDOG_INTERVAL_S,
+                lambda: _watchdog_tick(_recording_generation),
+            )
+            _watchdog_timer.start()
+            return
         print(f"[ptt] {SILENCE_TIMEOUT_S:.0f}s of silence — stopping capture",
               file=sys.stderr, flush=True)
         _finish_recording()
 
 
-def _on_max_duration() -> None:
-    print(f"[ptt] hit {MAX_SECONDS:.0f}s cap", file=sys.stderr, flush=True)
-    _finish_recording()
+def _on_max_duration(generation: int | None = None) -> None:
+    """Finish only the capture generation that scheduled this cap timer."""
+    with _rec_lock:
+        if generation is not None and generation != _recording_generation:
+            return
+        if not _recording:
+            return
+        print(f"[ptt] hit {MAX_SECONDS:.0f}s cap", file=sys.stderr, flush=True)
+        _finish_recording()
 
 
 def _on_key_press(key) -> None:
@@ -315,12 +336,14 @@ def is_recording_handoff() -> bool:
 def has_pending_work() -> bool:
     """True while a transcription job is queued/running or recording is
     handing off — i.e. the user has not yet been shown its result."""
-    return _recording_handoff or _transcribing_handoff or not _job_q.empty() or _worker_active
+    with _rec_lock:
+        return _recording_handoff or _transcribing_handoff or not _job_q.empty() or _worker_active
 
 
 def queued_jobs() -> int:
     """Depth of the pending transcription backlog (for the status line)."""
-    return _job_q.qsize()
+    with _rec_lock:
+        return _job_q.qsize()
 
 
 def _paste_at_cursor(text: str) -> bool:
@@ -396,12 +419,28 @@ def _run_job(samples: np.ndarray, ctx: dict | None) -> None:
                            "target app")
 
 
-def _worker() -> None:
-    """Consume recordings; run the two-pass pipeline; paste the result."""
+def _worker(stop_event: threading.Event | None = None) -> None:
+    """Consume recordings; run the two-pass pipeline; paste the result.
+
+    Dequeue and active-state assignment happen under the same condition lock
+    used by has_pending_work(), so a dequeued job can never look like idle.
+    The optional stop event lets tests shut down an individual worker cleanly.
+    """
     global _worker_active
-    while True:
-        samples, ctx = _job_q.get()
-        _worker_active = True
+    while stop_event is None or not stop_event.is_set():
+        with _job_condition:
+            while _job_q.empty() and not (
+                stop_event is not None and stop_event.is_set()
+            ):
+                timeout = 0.1 if stop_event is not None else None
+                _job_condition.wait(timeout=timeout)
+            if stop_event is not None and stop_event.is_set():
+                return
+            try:
+                samples, ctx = _job_q.get_nowait()
+            except queue.Empty:
+                continue
+            _worker_active = True
         try:
             _run_job(samples, ctx)
         except pipeline.EmptyTranscriptionError:
@@ -411,18 +450,20 @@ def _worker() -> None:
             traceback.print_exc()
             _menubar.set_error(_error_text(e))
         finally:
-            _worker_active = False
+            with _job_condition:
+                _worker_active = False
 
 
 def _shutdown() -> None:
     """Quit cleanup: never orphan an open stream or client on the way out."""
     global _recorder, _recording, _recording_handoff, _transcribing_handoff
-    global _cap_timer, _watchdog_timer, _client, _client_key
+    global _recording_generation, _cap_timer, _watchdog_timer, _client, _client_key
     with _rec_lock:
         rec, _recorder = _recorder, None
         _recording = False
         _recording_handoff = False
         _transcribing_handoff = False
+        _recording_generation += 1  # invalidate any already-running timer callback
         if _cap_timer is not None:
             _cap_timer.cancel()
             _cap_timer = None

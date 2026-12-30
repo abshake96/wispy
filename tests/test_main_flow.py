@@ -89,6 +89,7 @@ def flow(monkeypatch):
     monkeypatch.setattr(main, "_recording", False)
     monkeypatch.setattr(main, "_recording_handoff", False)
     monkeypatch.setattr(main, "_transcribing_handoff", False)
+    monkeypatch.setattr(main, "_recording_generation", 0)
     monkeypatch.setattr(main, "_worker_active", False)
     monkeypatch.setattr(main, "_cap_timer", None)
     monkeypatch.setattr(main, "_watchdog_timer", None)
@@ -125,6 +126,23 @@ def test_cap_finishes_recording_instead_of_dropping_it(flow, monkeypatch):
     # state is clean for the next dictation
     assert main._recording is False
     assert main._pending_context is None
+
+
+def test_stale_cap_callback_cannot_stop_new_recording(flow, monkeypatch):
+    mb, q = flow
+    rec = FakeRecorder(_speech())
+    monkeypatch.setattr(main, "_recorder", rec)
+    monkeypatch.setattr(main, "_recording", True)
+    monkeypatch.setattr(main, "_recording_generation", 2)
+
+    main._on_max_duration(generation=1)
+    assert main._recording is True
+    assert q.empty()
+    assert mb.calls == []
+
+    main._on_max_duration(generation=2)
+    assert q.qsize() == 1
+    assert mb.calls == ["transcribing"]
 
 
 def test_key_release_queues_speech(flow, monkeypatch):
@@ -427,14 +445,84 @@ def _stub_pipeline(monkeypatch, result):
 
 
 def _run_worker_once(q, mb, timeout=2.0):
-    """Run the worker against the queued jobs and wait for its status
-    transition (the worker thread then parks on the next get())."""
-    threading.Thread(target=main._worker, daemon=True).start()
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and q.qsize() > 0:
-        time.sleep(0.01)
-    while time.monotonic() < deadline and not mb.calls:
-        time.sleep(0.01)
+    """Run one queued job and stop the test worker before returning."""
+    stop = threading.Event()
+    thread = threading.Thread(target=main._worker, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and q.qsize() > 0:
+            time.sleep(0.01)
+        while time.monotonic() < deadline and not mb.calls:
+            time.sleep(0.01)
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+
+
+def test_worker_dequeue_is_atomic_with_pending_state(flow, monkeypatch):
+    mb, q = flow
+
+    class PausingQueue(queue.Queue):
+        """Pause after dequeue to force the race window open."""
+
+        def __init__(self):
+            super().__init__()
+            self.dequeued = threading.Event()
+            self.resume = threading.Event()
+
+        def _pause_after_get(self, item):
+            self.dequeued.set()
+            if not self.resume.wait(timeout=2):
+                raise RuntimeError("test worker did not resume")
+            return item
+
+        def get(self, block=True, timeout=None):
+            item = super().get(block=block, timeout=timeout)
+            return self._pause_after_get(item)
+
+    paused_q = PausingQueue()
+    monkeypatch.setattr(main, "_job_q", paused_q)
+    paused_q.put((np.full(160, 0.5, dtype=np.float32), None))
+
+    run_started = threading.Event()
+    finish_release = threading.Event()
+    stop = threading.Event()
+
+    def fake_run_job(samples, ctx):
+        run_started.set()
+        finish_release.wait(timeout=2)
+
+    monkeypatch.setattr(main, "_run_job", fake_run_job)
+    worker = threading.Thread(target=main._worker, args=(stop,), daemon=True)
+    checker = None
+    try:
+        worker.start()
+        assert paused_q.dequeued.wait(timeout=2)
+
+        result = []
+        check_started = threading.Event()
+        check_done = threading.Event()
+
+        def check():
+            check_started.set()
+            result.append(main.has_pending_work())
+            check_done.set()
+
+        checker = threading.Thread(target=check, daemon=True)
+        checker.start()
+        assert check_started.wait(timeout=2)
+        paused_q.resume.set()
+        assert run_started.wait(timeout=2)
+        assert check_done.wait(timeout=2)
+        assert result == [True]
+    finally:
+        paused_q.resume.set()
+        finish_release.set()
+        stop.set()
+        worker.join(timeout=2)
+        if checker is not None:
+            checker.join(timeout=2)
 
 
 def test_paste_failure_sets_error_not_idle(flow, monkeypatch, config_dir):
