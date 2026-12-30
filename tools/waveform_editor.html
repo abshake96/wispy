@@ -8,7 +8,7 @@
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
     body { margin: 2rem; }
     main { max-width: 560px; margin: auto; }
-    canvas { width: 480px; height: 480px; max-width: 100%; border: 1px solid #8886;
+    canvas { width: 440px; height: 480px; max-width: 100%; border: 1px solid #8886;
              touch-action: none; border-radius: 12px; background: #fff; }
     button, input, textarea { font: inherit; }
     textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; }
@@ -19,9 +19,9 @@
 <body>
 <main>
   <h1>Wispy W Spline Editor</h1>
-  <p>Drag the control points to shape the W waveform. The preview is scaled;
-     exported JSON drives the 24×24 PNG generator. Everything stays on your Mac.</p>
-  <canvas id="editor" width="480" height="480" aria-label="Editable W waveform"></canvas>
+  <p>Drag the control points to shape the W waveform. The preview shows the
+     cropped 22×24 output; exported JSON drives the generator. Everything stays on your Mac.</p>
+  <canvas id="editor" width="440" height="480" aria-label="Editable W waveform"></canvas>
   <div class="row">
     <button id="reset">Reset W</button>
     <button id="add">Add point</button>
@@ -40,6 +40,9 @@
 (() => {
   "use strict";
   const CANVAS = 24;
+  const SIDE_CROP = 1;
+  const OUTPUT_WIDTH = CANVAS - 2 * SIDE_CROP;
+  const VERTICAL_OFFSET = -4;
   const defaultPoints = [
     {x: 1.1835451244813278, y: 9.659362033195022},
     {x: 2.917920124481328, y: 8.681794605809129},
@@ -51,7 +54,7 @@
   ];
   let points = defaultPoints.map(point => ({...point}));
   let dragIndex = null;
-  let stroke = 3;
+  let stroke = 4;
   const canvas = document.getElementById("editor");
   const ctx = canvas.getContext("2d");
   const jsonArea = document.getElementById("json");
@@ -86,16 +89,19 @@
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = "#e5e7eb";
     ctx.lineWidth = 1;
-    for (let i = 0; i <= CANVAS; i++) {
-      const p = i * canvas.width / CANVAS;
+    for (let i = 0; i <= OUTPUT_WIDTH; i++) {
+      const p = i * canvas.width / OUTPUT_WIDTH;
       ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, canvas.height); ctx.stroke();
+    }
+    for (let i = 0; i <= CANVAS; i++) {
+      const p = i * canvas.height / CANVAS;
       ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(canvas.width, p); ctx.stroke();
     }
     const samples = catmullRom(points);
     ctx.beginPath();
     samples.forEach((point, index) => {
-      const x = point.x * canvas.width / CANVAS;
-      const y = point.y * canvas.height / CANVAS;
+      const x = (point.x - SIDE_CROP) * canvas.width / OUTPUT_WIDTH;
+      const y = (point.y + VERTICAL_OFFSET) * canvas.height / CANVAS;
       if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.strokeStyle = "#111827";
@@ -104,7 +110,7 @@
     ctx.stroke();
     points.forEach(point => {
       ctx.beginPath();
-      ctx.arc(point.x * canvas.width / CANVAS, point.y * canvas.height / CANVAS, 6, 0, Math.PI * 2);
+      ctx.arc((point.x - SIDE_CROP) * canvas.width / OUTPUT_WIDTH, (point.y + VERTICAL_OFFSET) * canvas.height / CANVAS, 6, 0, Math.PI * 2);
       ctx.fillStyle = "#dc2626";
       ctx.fill();
     });
@@ -114,8 +120,8 @@
   function eventPoint(event) {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: (event.clientX - rect.left) * CANVAS / rect.width,
-      y: (event.clientY - rect.top) * CANVAS / rect.height,
+      x: SIDE_CROP + (event.clientX - rect.left) * OUTPUT_WIDTH / rect.width,
+      y: (event.clientY - rect.top) * CANVAS / rect.height - VERTICAL_OFFSET,
     };
   }
 
@@ -136,7 +142,7 @@
   canvas.addEventListener("pointermove", event => {
     if (dragIndex === null) return;
     const position = eventPoint(event);
-    points[dragIndex].x = Math.max(1, Math.min(CANVAS - 2, position.x));
+    points[dragIndex].x = Math.max(SIDE_CROP, Math.min(CANVAS - SIDE_CROP - 1, position.x));
     points[dragIndex].y = Math.max(1, Math.min(CANVAS - 2, position.y));
     draw();
   });
@@ -151,13 +157,14 @@
       if (!Array.isArray(data.points) || data.points.length < 2) {
         throw new Error("points must contain at least two control points");
       }
-      const nextStroke = Number(data.stroke || 3);
+      const nextStroke = Number(data.stroke || 4);
       if (nextStroke < 1 || nextStroke > 4) throw new Error("stroke must be between 1 and 4");
       stroke = nextStroke;
       points = data.points.map(point => ({x: Number(point.x), y: Number(point.y)}));
       if (points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y)
-          || point.x < 0 || point.x >= CANVAS || point.y < 0 || point.y >= CANVAS)) {
-        throw new Error("point outside canvas");
+          || point.x < SIDE_CROP || point.x > CANVAS - SIDE_CROP - 1
+          || point.y < 0 || point.y >= CANVAS)) {
+        throw new Error("point outside cropped canvas");
       }
       draw();
       status.textContent = `Applied JSON with stroke ${stroke}.`;
@@ -183,7 +190,7 @@
 
   document.getElementById("reset").addEventListener("click", () => {
     points = defaultPoints.map(point => ({...point}));
-    stroke = 3;
+    stroke = 4;
     draw();
     status.textContent = "Reset to the default W spline.";
   });
