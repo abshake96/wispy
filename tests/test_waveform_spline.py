@@ -38,21 +38,20 @@ def test_default_json_matches_generator():
     assert [(point["x"], point["y"]) for point in data["points"]] == module.DEFAULT_SPLINE["points"]
 
 
-def test_busy_states_share_phase_with_double_transcription_resolution():
+def test_busy_states_share_phase_in_both_directions():
     module = _generator()
     points = module.DEFAULT_SPLINE["points"]
     recording = module.SPECS["recording"]
     transcribing = module.SPECS["transcribing"]
-    assert recording[0] == module.RECORDING_FRAMES
-    assert transcribing[0] == module.TRANSCRIBING_FRAMES == 2 * module.RECORDING_FRAMES
+    assert recording[0] == transcribing[0] == module.BUSY_FRAMES == 12
     assert recording[1] == transcribing[1] == module.BUSY_AMPLITUDE
     assert recording[3] == transcribing[3] == module.BUSY_DIRECTION
-    for index in range(recording[0]):
+    for index in range(module.BUSY_FRAMES):
         recording_points = module._animated_points(
             points, index, recording[0], recording[1], recording[3]
         )
         transcribing_points = module._animated_points(
-            points, index * 2, transcribing[0], transcribing[1], transcribing[3]
+            points, index, transcribing[0], transcribing[1], transcribing[3]
         )
         assert recording_points == transcribing_points
         assert module._wave_frame(recording_points, 3) == module._wave_frame(
@@ -74,9 +73,9 @@ def test_editor_json_generates_static_idle_and_busy_frames(tmp_path):
     spline = module.load_spline(spline_path)
     out_dir = tmp_path / "icons"
     count = module.generate_frames(spline, out_dir)
-    assert count == 19
-    assert len(list(out_dir.glob("*.png"))) == 19
+    assert count == 25
+    assert len(list(out_dir.glob("*.png"))) == 25
     assert (out_dir / "idle_0.png").exists()
     assert not (out_dir / "idle_1.png").exists()
-    assert (out_dir / "recording_5.png").exists()
+    assert (out_dir / "recording_11.png").exists()
     assert (out_dir / "transcribing_11.png").exists()

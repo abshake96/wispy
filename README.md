@@ -31,9 +31,10 @@ uv run wispy-app
 ```
 
 - Menu-bar icons: minimal 24×24 W-spline waveforms with 3-pixel anti-aliased
-  strokes — static white idle for low power use, red recording at 10 fps, and
-  a golden-yellow traveling transcription wave at 5 fps with 12 frames. Both
-  busy states share one continuous phase, with no idle gap during the handoff.
+  strokes — static white idle for low power use, 12-frame red recording at
+  10 fps, and a 12-frame golden-yellow traveling transcription wave at 5 fps.
+  Both busy states share one continuous phase in either direction, with no idle
+  gap during the handoff.
   Error and setup keep static fallbacks. Customize the
   control points with the offline `tools/waveform_editor.html` (JSON
   import/export), then regenerate with

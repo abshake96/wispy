@@ -8,8 +8,8 @@ dialog code.
 Icons are PNGs. Static fallbacks are binary-alpha; waveform frames use
 anti-aliased RGBA for smooth edges. White idle frames and static fallbacks use
 template images for light/dark menu bars; red recording and golden transcription
-frames use template=False. Busy waveform frames share a continuous phase and
-advance on a separate 0.1s timer; transcription uses 12 frames at 5 fps.
+frames use template=False. Both busy states share a 12-frame phase and advance
+on a separate 0.1s timer; recording runs at 10 fps and transcription at 5 fps.
 """
 
 from __future__ import annotations
@@ -28,10 +28,11 @@ TICK_INTERVAL_S = 0.2  # existing status/state-machine timer
 WAVEFORM_TICK_INTERVAL_S = 0.1  # separate timer: recording 10 fps, transcription 5 fps
 
 # Waveform frame counts. Idle is one static W spline for low power use;
-# recording has six frames and transcription twelve for a smoother slow wave.
+# both busy states share twelve frames for exact phase continuity in either
+# direction. Error/setup stay static.
 FRAME_COUNTS = {
     "idle": 1,
-    "recording": 6,
+    "recording": 12,
     "transcribing": 12,
     "error": 1,
     "setup": 1,
@@ -71,15 +72,6 @@ TRANSCRIBING = ("transcribing", "Transcribing…")
 ERROR = ("error", "Error — see last status")
 SETUP = ("setup", "Setup required")
 BUSY_WAVEFORM_STATES = (RECORDING[0], TRANSCRIBING[0])
-
-
-def _handoff_frame_index(previous: str, current: str, frame: int) -> int:
-    """Convert between the 6-frame recording and 12-frame transcription phases."""
-    if previous == RECORDING[0] and current == TRANSCRIBING[0]:
-        return (frame * 2) % FRAME_COUNTS[current]
-    if previous == TRANSCRIBING[0] and current == RECORDING[0]:
-        return (frame // 2) % FRAME_COUNTS[current]
-    return frame
 
 
 class WispyMenuBar(rumps.App):
@@ -351,7 +343,7 @@ class WispyMenuBar(rumps.App):
         the state it described (a wedged "Recording…"/"Transcribing…" icon
         is a lie, never a message that got stuck in the queue)."""
         from . import main  # lazy: main.py imports this module
-        if main.is_recording():
+        if main.is_recording() or main.is_recording_handoff():
             return (RECORDING[0], RECORDING[1])
         if main.has_pending_work():
             return (TRANSCRIBING[0], TRANSCRIBING[1])
@@ -404,16 +396,12 @@ class WispyMenuBar(rumps.App):
         if icon_key != self._frame_icon:
             previous = self._frame_icon
             self._frame_icon = icon_key
-            # A busy-to-busy handoff converts the phase between frame counts.
-            # Entering or leaving the busy states starts a fresh cycle instead.
+            # A busy-to-busy handoff preserves the shared 12-frame phase in
+            # either direction. Entering/leaving busy states starts fresh.
             if (previous not in BUSY_WAVEFORM_STATES
                     or icon_key not in BUSY_WAVEFORM_STATES):
                 self._frame_index = 0
                 self._frame_ticks = 0
-            else:
-                self._frame_index = _handoff_frame_index(
-                    previous, icon_key, self._frame_index
-                )
             if self.template != TEMPLATE_BY_STATE[icon_key]:
                 self.template = TEMPLATE_BY_STATE[icon_key]
         frame_path = str(_frame_path(icon_key, self._frame_index))
@@ -422,7 +410,7 @@ class WispyMenuBar(rumps.App):
 
     @rumps.timer(WAVEFORM_TICK_INTERVAL_S)
     def _animate_waveform(self, _sender) -> None:
-        """Advance the shared phase: recording 10 fps, transcription 5 fps."""
+        """Advance the shared 12-frame phase: recording 10 fps, transcription 5 fps."""
         if self._frame_icon not in BUSY_WAVEFORM_STATES:
             return
         self._frame_ticks += 1

@@ -35,7 +35,7 @@ def _pixels(path):
 
 
 def test_waveform_frame_sets():
-    expected = {"idle": 1, "recording": 6, "transcribing": 12,
+    expected = {"idle": 1, "recording": 12, "transcribing": 12,
                 "error": 1, "setup": 1}
     assert menubar.FRAME_COUNTS == expected
     assert menubar.FRAME_STRIDES["idle"] == 1

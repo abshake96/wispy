@@ -167,7 +167,10 @@ import queue
 from wispy import main
 
 
-def _set_main_state(monkeypatch, recording=False, jobs=0, worker=False, handoff=False):
+def _set_main_state(
+    monkeypatch, recording=False, jobs=0, worker=False, handoff=False,
+    transcribing_handoff=False,
+):
     """Freeze main.py's capture/worker globals to a scripted state."""
     q: queue.Queue = queue.Queue()
     for _ in range(jobs):
@@ -175,6 +178,7 @@ def _set_main_state(monkeypatch, recording=False, jobs=0, worker=False, handoff=
     monkeypatch.setattr(main, "_job_q", q)
     monkeypatch.setattr(main, "_recording", recording)
     monkeypatch.setattr(main, "_recording_handoff", handoff)
+    monkeypatch.setattr(main, "_transcribing_handoff", transcribing_handoff)
     monkeypatch.setattr(main, "_worker_active", worker)
 
 
@@ -295,32 +299,54 @@ def test_idle_waveform_is_static_and_recording_advances(app, monkeypatch):
     assert app.icon.endswith("recording_1.png")
 
 
-def test_recording_handoff_preserves_phase_without_idle(app, monkeypatch):
+def test_finishing_handoff_keeps_recording_until_voice_decision(app, monkeypatch):
     _set_main_state(monkeypatch, recording=True)
     app._frame_icon = "recording"
-    app._frame_index = 5
+    app._frame_index = 11
     app._frame_ticks = 0
     app._applied = None
 
-    # Simulate the stop-to-enqueue gap: no recording, queue, or worker yet,
-    # but the recording handoff is still pending. A stale idle message must
-    # not win over that handoff.
+    # No recording/queue/worker yet, but capture is still finishing. The
+    # menu must not show either idle or premature transcription.
     _set_main_state(monkeypatch, handoff=True)
     app.set_idle()
     app._tick(None)
-    assert app._applied[0] == "transcribing"
-    assert app.icon.endswith("transcribing_10.png")
-    assert app._frame_index == 10
+    assert app._applied[0] == "recording"
+    assert app.icon.endswith("recording_11.png")
 
-    # Twelve transcription frames: phase 5/6 maps to frame 10, then 11 -> 0.
-    app._animate_waveform(None)
-    assert app.icon.endswith("transcribing_10.png")
-    app._animate_waveform(None)
+
+def test_busy_handoff_preserves_shared_phase_without_idle(app, monkeypatch):
+    _set_main_state(monkeypatch, recording=True)
+    app._frame_icon = "recording"
+    app._frame_index = 11
+    app._frame_ticks = 0
+    app._applied = None
+
+    _set_main_state(monkeypatch, handoff=True, transcribing_handoff=True)
+    app.set_idle()
+    app._tick(None)
+    assert app._applied[0] == "transcribing"
     assert app.icon.endswith("transcribing_11.png")
+    assert app._frame_index == 11
+
+    # Both states have 12 frames; transcription advances every second tick.
     app._animate_waveform(None)
     assert app.icon.endswith("transcribing_11.png")
     app._animate_waveform(None)
     assert app.icon.endswith("transcribing_0.png")
+
+
+def test_reverse_busy_handoff_preserves_shared_phase(app, monkeypatch):
+    _set_main_state(monkeypatch, worker=True)
+    app._frame_icon = "transcribing"
+    app._frame_index = 11
+    app._frame_ticks = 0
+    app._applied = None
+
+    _set_main_state(monkeypatch, recording=True)
+    app._tick(None)
+    assert app.icon.endswith("recording_11.png")
+    assert app._frame_index == 11
 
 
 def test_transcribing_waveform_and_static_error_fallback(app, monkeypatch):

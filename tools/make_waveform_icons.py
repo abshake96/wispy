@@ -3,11 +3,10 @@
 The generator uses a Catmull–Rom spline through editable control points on a
 24x24 canvas. Waveform frames use a 3-pixel stroke, rendered at 16×
 supersampling and downsampled to anti-aliased RGBA for smooth menu-bar edges.
-Idle is static for low power use. Recording and transcribing share amplitude
-and phase direction; transcription has twice the frame resolution for a
-smoother 5 fps animation. Recording stays at 10 fps, and the phase is preserved
-across their handoff. Error and setup keep static fallback icons from
-tools/make_icons.py.
+Idle is static for low power use. Recording and transcribing share a 12-frame
+phase in either direction; recording animates at 10 fps and transcribing at
+5 fps in a separate waveform timer. Error and setup keep static fallback icons
+from tools/make_icons.py.
 
 Usage:
   uv run python tools/make_waveform_icons.py
@@ -35,9 +34,8 @@ WHITE = (255, 255, 255)
 RED = (255, 0, 0)
 YELLOW = (255, 200, 0)
 
-# Busy states share phase direction; transcription doubles the resolution.
-RECORDING_FRAMES = 6
-TRANSCRIBING_FRAMES = 12
+# Both busy states use the same phase in either handoff direction.
+BUSY_FRAMES = 12
 BUSY_AMPLITUDE = 2.0
 BUSY_DIRECTION = 1
 
@@ -58,8 +56,8 @@ DEFAULT_SPLINE = {
 # state → (frame count, animation amplitude, color, phase direction)
 SPECS = {
     "idle": (1, 0.0, WHITE, 1),
-    "recording": (RECORDING_FRAMES, BUSY_AMPLITUDE, RED, BUSY_DIRECTION),
-    "transcribing": (TRANSCRIBING_FRAMES, BUSY_AMPLITUDE, YELLOW, BUSY_DIRECTION),
+    "recording": (BUSY_FRAMES, BUSY_AMPLITUDE, RED, BUSY_DIRECTION),
+    "transcribing": (BUSY_FRAMES, BUSY_AMPLITUDE, YELLOW, BUSY_DIRECTION),
 }
 
 
