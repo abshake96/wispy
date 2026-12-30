@@ -116,6 +116,33 @@ These cost significant debugging time; each is a known macOS/rumps pitfall:
 12. **The mic must open BEFORE AX context capture** in `_start_recording`: capture does up to ~1000 IPC round-trips on complex AX trees and would clip the first slice of speech. Still on the key-down path (snapshot stays the dictation target); the cap timer starts before capture so a raising capture can't wedge the PTT key.
 13. **Key-release and the 30s cap share `_finish_recording()`** — never re-split them (the old split dropped capped audio and wedged the icon). If both fire simultaneously, `_stop_recording()` returns the `_STOPPED_ELSEWHERE` sentinel and the caller must no-op — the winner owns the status transition.
 
+## Screenshot-context experiment — negative result (2026-12-30)
+
+A screenshot-context prototype was evaluated and removed; it is not part of the current
+pipeline. Do not make screenshots the default for verbatim dictation without a broader
+real-window study.
+
+- **Coverage:** 4 synthetic cases × 3 resolutions (1024/2048/4096) × 4 modes (`ax`,
+  `screenshot_cleanup`, `screenshot_transcribe`, `screenshot_both`) = **48 pipeline runs**.
+  A separate real-Ghostty phrase test checked whether dense visible text was actually used.
+- **Accuracy:** no resolution-dependent accuracy gain was found. In the targeted Ghostty
+  clip, no-context and `screenshot_cleanup` produced `LFM30MLX ... LLM Rauta ... ways`;
+  transcription/both produced `LFM3 OMLX` but still misread `LLM Router` and `Vaice`.
+  Cleanup outputs were rejected as inflated (for example, 154 chars > a 122-char cap),
+  so the raw transcription was retained.
+- **Local timing/payload check** (median of 3 on the real Ghostty capture; clipboard and
+  keystroke mocked with real settle delays, no GUI paste):
+
+  | Max side | Encode | PNG payload | Paste path |
+  |---|---:|---:|---:|
+  | 1024 | 15.7 ms | 479.4 KB | 236.5 ms |
+  | 2048 | 50.4 ms | 1311.9 KB | 240.1 ms |
+  | 4096 | 165.4 ms | 3145.3 KB | 236.5 ms |
+
+- **Decision:** keep AX metadata or no context for normal dictation. Screenshots may only
+  be reconsidered as an opt-in, narrowly scoped disambiguation aid; they are not a general
+  OCR improvement.
+
 ## oMLX Integration
 
 - All HTTP goes through `omlx_api.py`: `base_url()` (env `OMLX_BASE_URL`), `api_key()`
