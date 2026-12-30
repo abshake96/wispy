@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wispy W Spline Editor</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 2rem; }
+    main { max-width: 560px; margin: auto; }
+    canvas { width: 480px; height: 480px; max-width: 100%; border: 1px solid #8886;
+             touch-action: none; border-radius: 12px; background: #fff; }
+    button, input, textarea { font: inherit; }
+    textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; }
+    .row { display: flex; gap: .5rem; flex-wrap: wrap; margin: .75rem 0; }
+    #status { min-height: 1.5em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Wispy W Spline Editor</h1>
+  <p>Drag the control points to shape the W waveform. The preview is scaled;
+     exported JSON drives the 24×24 PNG generator. Everything stays on your Mac.</p>
+  <canvas id="editor" width="480" height="480" aria-label="Editable W waveform"></canvas>
+  <div class="row">
+    <button id="reset">Reset W</button>
+    <button id="add">Add point</button>
+    <button id="export">Export JSON</button>
+  </div>
+  <label for="json">Spline JSON</label>
+  <textarea id="json" rows="12" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="apply">Apply JSON</button>
+    <label>Import file <input id="file" type="file" accept=".json,application/json"></label>
+  </div>
+  <p id="status" role="status"></p>
+  <p>Regenerate with <code>uv run python tools/make_waveform_icons.py --spline tools/waveform_spline.json</code>.</p>
+</main>
+<script>
+(() => {
+  "use strict";
+  const CANVAS = 24;
+  const defaultPoints = [
+    {x: 1.1835451244813278, y: 9.659362033195022},
+    {x: 2.917920124481328, y: 8.681794605809129},
+    {x: 6.574170124481328, y: 17.920059647302903},
+    {x: 11.556535269709544, y: 11.770293049792532},
+    {x: 16.40158195020747, y: 20.30290456431535},
+    {x: 20.225687240663902, y: 10.008298755186722},
+    {x: 22, y: 12},
+  ];
+  let points = defaultPoints.map(point => ({...point}));
+  let dragIndex = null;
+  let stroke = 3;
+  const canvas = document.getElementById("editor");
+  const ctx = canvas.getContext("2d");
+  const jsonArea = document.getElementById("json");
+  const status = document.getElementById("status");
+
+  function catmullRom(controlPoints) {
+    if (controlPoints.length < 2) return controlPoints;
+    const extended = [controlPoints[0], ...controlPoints, controlPoints[controlPoints.length - 1]];
+    const result = [];
+    const value = (a, b, c, d, t) => 0.5 * (
+      2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t * t
+      + (-a + 3 * b - 3 * c + d) * t * t * t
+    );
+    for (let i = 1; i < extended.length - 2; i++) {
+      const p0 = extended[i - 1], p1 = extended[i];
+      const p2 = extended[i + 1], p3 = extended[i + 2];
+      for (let step = 0; step < 12; step++) {
+        const t = step / 12;
+        result.push({
+          x: value(p0.x, p1.x, p2.x, p3.x, t),
+          y: value(p0.y, p1.y, p2.y, p3.y, t),
+        });
+      }
+    }
+    result.push(controlPoints[controlPoints.length - 1]);
+    return result;
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#e5e7eb";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= CANVAS; i++) {
+      const p = i * canvas.width / CANVAS;
+      ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, canvas.height); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(canvas.width, p); ctx.stroke();
+    }
+    const samples = catmullRom(points);
+    ctx.beginPath();
+    samples.forEach((point, index) => {
+      const x = point.x * canvas.width / CANVAS;
+      const y = point.y * canvas.height / CANVAS;
+      if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#111827";
+    ctx.lineWidth = 3;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    points.forEach(point => {
+      ctx.beginPath();
+      ctx.arc(point.x * canvas.width / CANVAS, point.y * canvas.height / CANVAS, 6, 0, Math.PI * 2);
+      ctx.fillStyle = "#dc2626";
+      ctx.fill();
+    });
+    jsonArea.value = JSON.stringify({canvas: CANVAS, stroke, points}, null, 2);
+  }
+
+  function eventPoint(event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * CANVAS / rect.width,
+      y: (event.clientY - rect.top) * CANVAS / rect.height,
+    };
+  }
+
+  canvas.addEventListener("pointerdown", event => {
+    const position = eventPoint(event);
+    let nearest = -1;
+    let best = Infinity;
+    points.forEach((point, index) => {
+      const distance = Math.hypot(point.x - position.x, point.y - position.y);
+      if (distance < best) { best = distance; nearest = index; }
+    });
+    if (best <= 2) {
+      dragIndex = nearest;
+      canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+  });
+  canvas.addEventListener("pointermove", event => {
+    if (dragIndex === null) return;
+    const position = eventPoint(event);
+    points[dragIndex].x = Math.max(1, Math.min(CANVAS - 2, position.x));
+    points[dragIndex].y = Math.max(1, Math.min(CANVAS - 2, position.y));
+    draw();
+  });
+  const stopDrag = () => { dragIndex = null; };
+  canvas.addEventListener("pointerup", stopDrag);
+  canvas.addEventListener("pointercancel", stopDrag);
+
+  function applyJson() {
+    try {
+      const data = JSON.parse(jsonArea.value);
+      if (data.canvas !== CANVAS) throw new Error(`canvas must be ${CANVAS}`);
+      if (!Array.isArray(data.points) || data.points.length < 2) {
+        throw new Error("points must contain at least two control points");
+      }
+      const nextStroke = Number(data.stroke || 3);
+      if (nextStroke < 1 || nextStroke > 4) throw new Error("stroke must be between 1 and 4");
+      stroke = nextStroke;
+      points = data.points.map(point => ({x: Number(point.x), y: Number(point.y)}));
+      if (points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y)
+          || point.x < 0 || point.x >= CANVAS || point.y < 0 || point.y >= CANVAS)) {
+        throw new Error("point outside canvas");
+      }
+      draw();
+      status.textContent = `Applied JSON with stroke ${stroke}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  function exportJson() {
+    const data = {canvas: CANVAS, stroke, points};
+    jsonArea.value = JSON.stringify(data, null, 2);
+    const blob = new Blob([jsonArea.value], {type: "application/json"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "waveform_spline.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    status.textContent = "Exported waveform_spline.json";
+  }
+
+  document.getElementById("reset").addEventListener("click", () => {
+    points = defaultPoints.map(point => ({...point}));
+    stroke = 3;
+    draw();
+    status.textContent = "Reset to the default W spline.";
+  });
+  document.getElementById("add").addEventListener("click", () => {
+    points.push({x: 22, y: 12});
+    draw();
+  });
+  document.getElementById("apply").addEventListener("click", applyJson);
+  document.getElementById("export").addEventListener("click", exportJson);
+  document.getElementById("file").addEventListener("change", event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      jsonArea.value = reader.result;
+      applyJson();
+    };
+    reader.readAsText(file);
+  });
+  draw();
+})();
+</script>
+</body>
+</html>
