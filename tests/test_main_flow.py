@@ -145,6 +145,30 @@ def test_stale_cap_callback_cannot_stop_new_recording(flow, monkeypatch):
     assert mb.calls == ["transcribing"]
 
 
+def test_stale_watchdog_callback_cannot_stop_new_recording(flow, monkeypatch):
+    mb, q = flow
+    old_rec = FakeRecorder(_speech(), voice_age=0.0)
+    monkeypatch.setattr(main, "_recorder", old_rec)
+    monkeypatch.setattr(main, "_recording", True)
+    monkeypatch.setattr(main, "_recording_generation", 1)
+
+    main._watchdog_tick(generation=1)
+    old_timer = main._watchdog_timer
+    assert old_timer is not None
+
+    # Start recording B with a different generation and an already-silent
+    # recorder. Firing A's old timer must not stop B.
+    new_rec = FakeRecorder(_speech(), voice_age=99.0)
+    monkeypatch.setattr(main, "_recorder", new_rec)
+    monkeypatch.setattr(main, "_recording_generation", 2)
+    old_timer.fire()
+
+    assert main._recording is True
+    assert main._recorder is new_rec
+    assert q.empty()
+    assert mb.calls == []
+
+
 def test_key_release_queues_speech(flow, monkeypatch):
     mb, q = flow
     rec = FakeRecorder(_speech())

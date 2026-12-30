@@ -261,16 +261,18 @@ def _watchdog_tick(generation: int | None = None) -> None:
     """
     global _watchdog_timer
     with _rec_lock:
-        if generation is not None and generation != _recording_generation:
+        current_generation = _recording_generation
+        if generation is not None and generation != current_generation:
             return
         if not _recording or _recorder is None:
             _watchdog_timer = None
             return
         if _recorder.time_since_voice() < SILENCE_TIMEOUT_S:
-            # Reschedule only for the current capture generation.
+            # Capture the generation now: Timer.cancel() cannot join a callback
+            # that is already running, and the lambda must not read a newer one.
             _watchdog_timer = threading.Timer(
                 WATCHDOG_INTERVAL_S,
-                lambda: _watchdog_tick(_recording_generation),
+                lambda: _watchdog_tick(current_generation),
             )
             _watchdog_timer.start()
             return
