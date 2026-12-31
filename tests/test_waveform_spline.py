@@ -29,6 +29,7 @@ def test_editor_is_offline_and_has_drag_and_json_controls():
     assert "SIDE_CROP" in text
     assert "OUTPUT_WIDTH" in text
     assert "VERTICAL_OFFSET" in text
+    assert "ctx.lineWidth = stroke * canvas.width / OUTPUT_WIDTH" in text
     assert "http://" not in text
     assert "https://" not in text
 
@@ -102,8 +103,8 @@ def test_busy_states_share_phase_in_both_directions():
             points, index, transcribing[0], transcribing[1], transcribing[3]
         )
         assert recording_points == transcribing_points
-        assert module._wave_frame(recording_points, 3) == module._wave_frame(
-            transcribing_points, 3
+        assert module._wave_frame(recording_points, module.DEFAULT_STROKE) == module._wave_frame(
+            transcribing_points, module.DEFAULT_STROKE
         )
 
 

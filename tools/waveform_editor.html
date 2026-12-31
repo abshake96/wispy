@@ -105,7 +105,7 @@
       if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.strokeStyle = "#111827";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = stroke * canvas.width / OUTPUT_WIDTH;
     ctx.lineJoin = "round";
     ctx.stroke();
     points.forEach(point => {
