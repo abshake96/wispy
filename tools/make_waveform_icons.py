@@ -1,8 +1,10 @@
 """Generate a static W idle and animated waveform frames for Wispy.
 
 The generator uses a Catmull–Rom spline through editable control points on a
-24x24 canvas. Waveform frames use a 3-pixel stroke, rendered at 16×
-supersampling and downsampled to anti-aliased RGBA for smooth menu-bar edges.
+24x24 spline canvas. Waveform frames use a 4-pixel stroke, rendered at 16×
+supersampling and downsampled to anti-aliased RGBA, then cropped by one pixel
+per side to a 22x24 output for a narrower menu-bar icon. A 4-pixel upward
+offset is applied after animation to center the W vertically.
 Idle is static for low power use. Recording and transcribing share a 12-frame
 phase in either direction; recording animates at 10 fps and transcribing at
 5 fps in a separate waveform timer. Error and setup keep static fallback icons
@@ -28,8 +30,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "src" / "wispy" / "icons"
 CANVAS = 24
+SIDE_CROP = 1
+OUTPUT_WIDTH = CANVAS - 2 * SIDE_CROP
+OUTPUT_HEIGHT = CANVAS
 SUPERSAMPLE = 16
-DEFAULT_STROKE = 3
+DEFAULT_STROKE = 4
+VERTICAL_OFFSET = -4
 WHITE = (255, 255, 255)
 RED = (255, 0, 0)
 YELLOW = (255, 200, 0)
@@ -68,8 +74,9 @@ def _chunk(tag: bytes, data: bytes) -> bytes:
 
 def write_png(alpha: list[list[int]], path: Path,
               color: tuple[int, int, int]) -> None:
-    """Write RGBA pixels with per-pixel alpha coverage for smooth edges."""
-    width = height = len(alpha)
+    """Write rectangular RGBA pixels with per-pixel alpha coverage."""
+    height = len(alpha)
+    width = len(alpha[0]) if height else 0
     raw = bytearray()
     for row in alpha:
         raw.append(0)  # filter: none
@@ -86,7 +93,7 @@ def write_png(alpha: list[list[int]], path: Path,
 
 
 def _draw_line(mask: list[list[bool]], x0: int, y0: int,
-               x1: int, y1: int, stroke: int = 3,
+               x1: int, y1: int, stroke: int = 4,
                canvas_size: int = CANVAS) -> None:
     """Draw a vertical Bresenham stroke between two spline points."""
     dx = abs(x1 - x0)
@@ -172,7 +179,9 @@ def _downsample(mask: list[list[bool]], factor: int) -> list[list[int]]:
 
 
 def _wave_frame(points: list[tuple[float, float]], stroke: int) -> list[list[int]]:
-    samples = _catmull_rom(points)
+    # Apply alignment after the animation clamp so every busy state shifts
+    # uniformly instead of being clipped at the bottom of the canvas.
+    samples = [(x, y + VERTICAL_OFFSET) for x, y in _catmull_rom(points)]
     high_size = CANVAS * SUPERSAMPLE
     raster = [
         (max(1, min(high_size - 2, round(x * SUPERSAMPLE))),
@@ -182,7 +191,8 @@ def _wave_frame(points: list[tuple[float, float]], stroke: int) -> list[list[int
     mask = [[False] * high_size for _ in range(high_size)]
     for (x0, y0), (x1, y1) in zip(raster, raster[1:]):
         _draw_line(mask, x0, y0, x1, y1, stroke * SUPERSAMPLE, high_size)
-    return _downsample(mask, SUPERSAMPLE)
+    alpha = _downsample(mask, SUPERSAMPLE)
+    return [row[SIDE_CROP:CANVAS - SIDE_CROP] for row in alpha]
 
 
 def load_spline(path: Path) -> dict:
@@ -200,8 +210,8 @@ def load_spline(path: Path) -> dict:
     points = []
     for point in raw_points:
         x, y = float(point["x"]), float(point["y"])
-        if not (0 <= x < CANVAS and 0 <= y < CANVAS):
-            raise ValueError(f"point outside canvas: {(x, y)}")
+        if not (SIDE_CROP <= x <= CANVAS - SIDE_CROP - 1 and 0 <= y < CANVAS):
+            raise ValueError(f"point outside cropped canvas: {(x, y)}")
         points.append((x, y))
     return {"canvas": canvas, "stroke": stroke, "points": points}
 

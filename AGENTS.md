@@ -17,7 +17,7 @@ src/wispy/
 ├── pipeline.py      # OmlxClient + build_transcribe_prompt + transcribe_and_cleanup (two passes)
 ├── omlx_api.py      # THE oMLX HTTP layer: base_url (env OMLX_BASE_URL), api key, ping, admin models
 ├── omlx_manager.py  # oMLX server detection/startup, default-model download via admin API
-├── recorder.py      # Recorder class: sounddevice mic capture (shared by CLI and app)
+├── recorder.py      # Recorder: mic capture + bounded async PortAudio teardown (shared by CLI and app)
 ├── warmup.py        # background model warm-up: poll residency, trigger loads
 ├── menubar.py       # rumps menu-bar UI, oMLX setup section, status icon state machine
 ├── config.py        # Item registry: plain-text config files + defaults + model-list filtering
@@ -109,7 +109,7 @@ These cost significant debugging time; each is a known macOS/rumps pitfall:
 3. **Rebuilding the menu inside a menu callback hangs the UI.** `_rebuild_menu()` is only safe from the "Reload Configs" / background threads, never directly from a menu item's callback.
 4. **Menu rebuilds must `self.menu.clear()` first** or items duplicate.
 5. **Status icon updates go through `_pending` + the 0.2s `_tick` timer** (thread-safety with rumps). The last `set_status` call wins. `_rebuild_menu()` re-derives the status from oMLX state (it no longer forces idle — that caused a lying "Ready" icon during incomplete setup); don't fight it with a `set_status` right after.
-5b. **Menu-bar icons are 24×24 PNGs** in `src/wispy/icons/`. Static fallbacks come from `design/icons-src/` via `tools/make_icons.py`; spline waveform frames come from `tools/make_waveform_icons.py`: idle static white W (1 frame for low power use), recording red (12 frames at 10 fps) and transcribing golden yellow (12 frames at 5 fps) share the same phase in either handoff direction via a separate 0.1s waveform timer; busy-to-busy handoffs preserve the frame without an idle gap, and the status timer remains 0.2s. Error and setup keep static fallbacks. Red recording and golden transcription frames use rumps `template=False`; white frames use `template=True`. Customize control points with the offline `tools/waveform_editor.html` and `tools/waveform_spline.json`; frames use a thin 3-pixel Catmull–Rom spline stroke, rendered at 16× supersampling and downsampled to anti-aliased RGBA; static fallbacks remain binary-alpha. New states = add generator metadata + `FRAME_COUNTS`/`TEMPLATE_BY_STATE` + a state tuple; don't hand-edit PNGs. Animation stays in the main-run-loop status/waveform timers—never rebuild the menu to animate.
+5b. **Menu-bar icons are PNGs; waveform frames are 22×24 and static fallbacks remain 24×24** in `src/wispy/icons/`. Static fallbacks come from `design/icons-src/` via `tools/make_icons.py`; spline waveform frames come from `tools/make_waveform_icons.py`: idle static white W (1 frame for low power use), recording red (12 frames at 10 fps) and transcribing golden yellow (12 frames at 5 fps) share the same phase in either handoff direction via a separate 0.1s waveform timer; busy-to-busy handoffs preserve the frame without an idle gap, and the status timer remains 0.2s. Error and setup keep static fallbacks. Red recording and golden transcription frames use rumps `template=False`; white frames use `template=True`. Customize control points with the offline `tools/waveform_editor.html` and `tools/waveform_spline.json`; frames use a 4-pixel Catmull–Rom spline stroke with a 4-pixel upward offset after animation, rendered at 16× supersampling and downsampled to anti-aliased RGBA, then cropped one pixel per side to 22×24; static fallbacks remain binary-alpha. New states = add generator metadata + `FRAME_COUNTS`/`TEMPLATE_BY_STATE` + a state tuple; don't hand-edit PNGs. Animation stays in the main-run-loop status/waveform timers—never rebuild the menu to animate.
 6. **oMLX requires auth even on `/v1/models`** — `omlx_api.ping()` returns `up_unauthorized` on 401, which counts as "server running".
 7. **`OMLX_BASE_URL` is honored everywhere** via `omlx_api.base_url()` — never hardcode `localhost:8000` in a new call site.
 8. **Gemma 4 audio input caps at ~30s** clips (25 tokens/sec). `MAX_SECONDS = 30.0` in main.py.
@@ -145,6 +145,8 @@ real-window study.
 - **Decision:** keep AX metadata or no context for normal dictation. Screenshots may only
   be reconsidered as an opt-in, narrowly scoped disambiguation aid; they are not a general
   OCR improvement.
+
+14. **PortAudio teardown must not block the PTT thread** — `Recorder.abort()` disables callback intake under `_callback_lock`, `stop()` drains captured audio immediately, and native `close()` (with `abort()` fallback) runs on a daemon thread bounded by `TEARDOWN_TIMEOUT_S`. Never make recording → transcription wait on a native PortAudio close that can hang.
 
 ## oMLX Integration
 

@@ -9,7 +9,7 @@ from wispy import menubar
 
 
 def _pixels(path):
-    """Decode the generator's filter-0, 24x24 RGBA PNGs."""
+    """Decode the generator's filter-0, 22x24 RGBA PNGs."""
     data = path.read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path}: not a PNG"
     pos, idat = 8, b""
@@ -18,18 +18,19 @@ def _pixels(path):
         tag = data[pos + 4:pos + 8]
         if tag == b"IHDR":
             width, height = struct.unpack(">II", data[pos + 8:pos + 16])
-            assert (width, height) == (24, 24), path
+            assert (width, height) == (22, 24), path
         elif tag == b"IDAT":
             idat += data[pos + 8:pos + 8 + length]
         elif tag == b"IEND":
             break
         pos += 12 + length
     raw = zlib.decompress(idat)
+    stride = 1 + width * 4
     pixels = []
-    for y in range(24):
-        assert raw[y * 97] == 0, f"{path}: expected filter 0"
-        row = raw[y * 97 + 1:(y + 1) * 97]
-        for x in range(24):
+    for y in range(height):
+        assert raw[y * stride] == 0, f"{path}: expected filter 0"
+        row = raw[y * stride + 1:(y + 1) * stride]
+        for x in range(width):
             pixels.append(row[x * 4:(x + 1) * 4])
     return pixels
 

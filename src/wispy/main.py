@@ -394,6 +394,8 @@ def _get_client() -> pipeline.OmlxClient:
     return _client
 
 
+# TODO: Pipeline the record + cleanup cycle as a follow-up; the current
+# record → transcribe → cleanup flow is sequential.
 def _run_job(samples: np.ndarray, ctx: dict | None) -> None:
     """Run the two-pass pipeline on one capture and paste the result.
 

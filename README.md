@@ -30,8 +30,8 @@ API key resolution order: `$OMLX_API_KEY` → menu-editable config file →
 uv run wispy-app
 ```
 
-- Menu-bar icons: minimal 24×24 W-spline waveforms with 3-pixel anti-aliased
-  strokes — static white idle for low power use, 12-frame red recording at
+- Menu-bar icons: minimal 22×24 W-spline waveforms (static fallbacks remain
+  24×24) with 4-pixel anti-aliased strokes, vertically centered — static white idle for low power use, 12-frame red recording at
   10 fps, and a 12-frame golden-yellow traveling transcription wave at 5 fps.
   Both busy states share one continuous phase in either direction, with no idle
   gap during the handoff.
@@ -42,6 +42,9 @@ uv run wispy-app
   Static fallbacks use `uv run python tools/make_icons.py`.
 - Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
+- Recorder teardown stops intake, drains audio immediately, and performs native
+  PortAudio cleanup on a bounded daemon thread so a hung close cannot wedge
+  recording → transcription
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped
 - Config *values* are read fresh on every dictation (no reload needed);
   **Reload Configs** refreshes menu state (e.g. Reset items) after edits
