@@ -17,7 +17,6 @@ from . import pipeline
 # pull-loop, the app's watchdog, and main.py's whole-capture gate all read
 # this constant.
 SPEECH_RMS = 0.01
-TEARDOWN_TIMEOUT_S = 0.2
 
 
 class Recorder:
@@ -27,9 +26,9 @@ class Recorder:
     capture (or None if nothing was recorded). read_block() lets a caller
     watch blocks as they arrive (used for CLI silence detection).
 
-    Teardown never raises and never loses captured audio: stop() disables
-    new blocks, drains the queue immediately, and offloads native close/abort
-    to a bounded daemon thread so PortAudio hangs cannot wedge the caller.
+    Teardown preserves captured audio when closing fails: stop() disables
+    new blocks and drains the queue in a finally block. abort() closes the
+    stream synchronously and logs any close failure.
 
     Voice tracking: every arriving block is measured, and the recorder is
     the single silence API both consumers read: has_heard_voice() answers
@@ -76,42 +75,25 @@ class Recorder:
             raise
 
     def abort(self) -> None:
-        """Stop accepting blocks and tear down without wedging the caller.
+        """Stop accepting blocks and close the stream synchronously.
 
-        Native PortAudio close/abort calls can block indefinitely. They run on
-        a daemon thread with a bounded wait; captured audio is drained by
-        stop() immediately after intake is disabled.
+        Close failures are logged; stop() drains captured audio even when
+        closing fails.
         """
         with self._callback_lock:
             self._accepting = False
             stream, self._stream = self._stream, None
         if stream is not None:
-            thread = threading.Thread(
-                target=self._teardown_stream,
-                args=(stream,),
-                daemon=True,
-            )
-            thread.start()
-            thread.join(timeout=TEARDOWN_TIMEOUT_S)
-
-    @staticmethod
-    def _teardown_stream(stream) -> None:
-        """Close natively off the event/key thread, with abort as fallback."""
-        try:
-            stream.close()
-        except Exception as e:
-            print(f"[audio] stream close failed: {e}", file=sys.stderr)
             try:
-                stream.abort()
-            except Exception as abort_error:
-                print(f"[audio] stream abort failed: {abort_error}", file=sys.stderr)
+                stream.close()
+            except Exception as e:
+                print(f"[audio] stream close failed: {e}", file=sys.stderr)
 
     def stop(self) -> np.ndarray | None:
         """Stop intake and return the capture (None if nothing arrived).
 
-        The queue is drained immediately after intake is disabled; native
-        cleanup runs separately with a bounded wait, so a hanging PortAudio
-        call cannot wedge the caller.
+        The queue is drained in a finally block after intake is disabled, so
+        captured audio survives stream-close errors.
         """
         chunks: list[np.ndarray] = []
         try:

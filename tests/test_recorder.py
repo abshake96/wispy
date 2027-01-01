@@ -5,8 +5,6 @@ No mic, no PortAudio, no network: the sounddevice module is faked out.
 
 from __future__ import annotations
 
-import threading
-
 import numpy as np
 import pytest
 from conftest import FakeClock
@@ -20,7 +18,6 @@ class FakeStream:
     def __init__(self, close_raises: bool = False):
         self.closed = False
         self.started = False
-        self.aborted = False
         self._close_raises = close_raises
 
     def start(self):
@@ -30,9 +27,6 @@ class FakeStream:
         self.closed = True
         if self._close_raises:
             raise RuntimeError("PortAudio: stream close failed")
-
-    def abort(self):
-        self.aborted = True
 
 
 class FakeSD:
@@ -73,37 +67,6 @@ def test_stop_drains_and_returns_even_if_close_raises(monkeypatch):
     assert len(out) == 32
     assert out[0] == 0.5
     assert out[16] == -0.5
-
-
-def test_stop_returns_audio_when_native_close_blocks(monkeypatch):
-    class BlockingStream(FakeStream):
-        def __init__(self):
-            super().__init__()
-            self.close_started = threading.Event()
-            self.release_close = threading.Event()
-            self.close_done = threading.Event()
-
-        def close(self):
-            self.close_started.set()
-            if not self.release_close.wait(timeout=2):
-                raise RuntimeError("test close was not released")
-            super().close()
-            self.close_done.set()
-
-    stream = BlockingStream()
-    rec = _make(monkeypatch, stream)
-    monkeypatch.setattr(recorder, "TEARDOWN_TIMEOUT_S", 0.05)
-    rec.start()
-    _feed(rec, np.full(16, 0.5, dtype=np.float32))
-
-    try:
-        out = rec.stop()
-        assert out is not None and len(out) == 16
-        assert stream.close_started.wait(timeout=1)
-        assert not stream.close_done.is_set()
-    finally:
-        stream.release_close.set()
-        assert stream.close_done.wait(timeout=2)
 
 
 def test_stop_without_blocks_returns_none(monkeypatch):
