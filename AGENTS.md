@@ -17,7 +17,7 @@ src/wispy/
 ├── pipeline.py      # OmlxClient + build_transcribe_prompt + transcribe_and_cleanup (two passes)
 ├── omlx_api.py      # THE oMLX HTTP layer: base_url (env OMLX_BASE_URL), api key, ping, admin models
 ├── omlx_manager.py  # oMLX server detection/startup, default-model download via admin API
-├── recorder.py      # Recorder: mic capture + bounded async PortAudio teardown (shared by CLI and app)
+├── recorder.py      # Recorder class: sounddevice mic capture (shared by CLI and app)
 ├── warmup.py        # background model warm-up: poll residency, trigger loads
 ├── menubar.py       # rumps menu-bar UI, oMLX setup section, status icon state machine
 ├── config.py        # Item registry: plain-text config files + defaults + model-list filtering
@@ -145,8 +145,6 @@ real-window study.
 - **Decision:** keep AX metadata or no context for normal dictation. Screenshots may only
   be reconsidered as an opt-in, narrowly scoped disambiguation aid; they are not a general
   OCR improvement.
-
-14. **PortAudio teardown must not block the PTT thread** — `Recorder.abort()` disables callback intake under `_callback_lock`, `stop()` drains captured audio immediately, and native `close()` (with `abort()` fallback) runs on a daemon thread bounded by `TEARDOWN_TIMEOUT_S`. Never make recording → transcription wait on a native PortAudio close that can hang.
 
 ## oMLX Integration
 

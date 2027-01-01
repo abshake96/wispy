@@ -42,9 +42,6 @@ uv run wispy-app
   Static fallbacks use `uv run python tools/make_icons.py`.
 - Models submenu: pick transcribe/cleanup models from the live oMLX list
 - PTT: hold Right Option (requires Accessibility + Microphone permissions)
-- Recorder teardown stops intake, drains audio immediately, and performs native
-  PortAudio cleanup on a bounded daemon thread so a hung close cannot wedge
-  recording → transcription
 - 30s capture cap (Gemma 4 audio tower limit); sub-threshold captures are skipped
 - Config *values* are read fresh on every dictation (no reload needed);
   **Reload Configs** refreshes menu state (e.g. Reset items) after edits
